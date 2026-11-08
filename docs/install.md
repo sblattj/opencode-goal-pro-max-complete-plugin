@@ -7,8 +7,10 @@ rather see every byte before it lands.
 ## The easy way
 
 ```sh
-npx -y github:sblattj/opencode-goal-pro-max-complete-plugin install
+npx -y opencode-goal-pro-max-complete-plugin install
 ```
+
+The GitHub form, `npx -y github:sblattj/opencode-goal-pro-max-complete-plugin install`, installs the same thing straight from the repository.
 
 No `npx` (or no Node yet)? The bootstrap script does the same thing, and falls
 back to `git clone` + `node` when `npx` is missing:
@@ -83,7 +85,7 @@ Exit codes: `0` ok (including "already installed"), `1` failed, `2` usage error,
 `3` refused on purpose — an unusable destination path, or a config file the
 installer will not rewrite blind.
 
-`GOAL_PLUGIN_REF=v1.5.2 sh install.sh` installs a specific ref instead of `main`.
+`GOAL_PLUGIN_REF=v1.5.3 sh install.sh` installs a specific ref instead of `main`.
 It must be a **tag or a branch**: the `git clone` fallback passes it to
 `git clone --branch`, which does not accept a commit SHA. `install.sh` passes
 its arguments through, supplying `install` only when the first one is not
@@ -195,13 +197,13 @@ Re-run the installer. It rewrites the copy, leaves exactly one entry per file,
 and reports what changed:
 
 ```sh
-npx -y github:sblattj/opencode-goal-pro-max-complete-plugin install
+npx -y opencode-goal-pro-max-complete-plugin install
 ```
 
 `status` tells you whether the copy is behind:
 
 ```sh
-npx -y github:sblattj/opencode-goal-pro-max-complete-plugin status
+npx -y opencode-goal-pro-max-complete-plugin status
 ```
 
 Both halves must be upgraded together — they are separate registrations, and an
@@ -210,7 +212,7 @@ older panel reading a newer payload quietly drops stats.
 ## Uninstalling
 
 ```sh
-npx -y github:sblattj/opencode-goal-pro-max-complete-plugin uninstall
+npx -y opencode-goal-pro-max-complete-plugin uninstall
 ```
 
 Removes the two config entries (snapshotting each file first), the skill it
@@ -232,7 +234,7 @@ panel.** The TUI half is not registered. Check `tui.json` — not `opencode.json
 — and check that the path in it contains no `:` or `#`:
 
 ```sh
-npx -y github:sblattj/opencode-goal-pro-max-complete-plugin status
+npx -y opencode-goal-pro-max-complete-plugin status
 ```
 
 **Nothing loaded at all.** Config problems are logged, not fatal. Dump the

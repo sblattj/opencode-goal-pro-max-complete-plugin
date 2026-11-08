@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The package bin: the easy installer.
 //
-//   npx -y github:sblattj/opencode-goal-pro-max-complete-plugin install
+//   npx -y opencode-goal-pro-max-complete-plugin install
 //   node scripts/cli.mjs install            (from a clone)
 //   sh install.sh                           (bootstrap for people without npx)
 //
@@ -24,6 +24,7 @@ const manifest = JSON.parse(await readFile(new URL("../package.json", import.met
 const USAGE = `${manifest.name} ${manifest.version}
 
 Usage:
+  npx -y ${manifest.name} install [options]
   npx -y github:sblattj/${manifest.name} install [options]
   ${manifest.name} <install|uninstall|status|verify|help> [options]
 

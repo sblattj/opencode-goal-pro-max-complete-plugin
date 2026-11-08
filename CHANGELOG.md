@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.3 - 2026-11-08
+
+Docs and release tooling only; the shipped `src/` and `dist/` are unchanged.
+
+- **On npm.** The package is published to npm, so `npx -y opencode-goal-pro-max-complete-plugin install` is now the main install command. The `github:` form still works and is listed as the alternative in the README, `docs/install.md` and the installer's help.
+- **Releases publish themselves.** Each `v*` tag runs the release gate, then publishes the verified tarball to npm through trusted publishing with provenance. A version npm already has is skipped.
+
 ## 1.5.2 - 2026-11-02
 
 Contributor-facing only; the shipped `src/` and `dist/` are unchanged (`dist/goal-plugin.js` is byte-identical).
