@@ -1,7 +1,8 @@
 name: Release check
 
-# On every v* tag: run the full release gate, build the npm tarball, and
-# publish exactly that tarball to npm with provenance.
+# On every v* tag: run the full release gate, build the npm tarball, publish
+# exactly that tarball to npm with provenance, then create the GitHub Release
+# with that version's CHANGELOG.md section as its notes.
 #
 # Publishing uses npm trusted publishing (OIDC), so there is no npm token
 # secret. Prerequisites, all registry-side:
@@ -13,6 +14,8 @@ name: Release check
 # The publish step is idempotent: a version already on npm is skipped, so a
 # re-run (or a dispatch for an old tag) stays green. An older version than npm
 # `latest` publishes under the `backfill` dist-tag so `latest` never moves back.
+# The GitHub Release step is idempotent too: an existing Release is left alone,
+# and a version older than the newest tag is created with --latest=false.
 # Re-run a tag by hand: gh workflow run release-check.yml -f tag=vX.Y.Z
 
 on:
@@ -101,3 +104,44 @@ jobs:
             echo "::notice::$VERSION is older than npm latest $LATEST; publishing under dist-tag '$DIST_TAG'"
           fi
           npm publish "./$TARBALL" --provenance --access public --tag "$DIST_TAG"
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+      - name: Create GitHub Release (idempotent)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::Release $RELEASE_TAG already exists; skipping"
+            exit 0
+          fi
+          VERSION="${RELEASE_TAG#v}"
+          awk -v h="## $VERSION " '
+            index($0, h) == 1 { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md | sed -e '/./,$!d' > notes.md
+          NEWEST="$(git tag -l 'v*' --sort=-v:refname | head -n1)"
+          LATEST_FLAG=--latest
+          if [ "$NEWEST" != "$RELEASE_TAG" ]; then
+            LATEST_FLAG=--latest=false
+            echo "::notice::$RELEASE_TAG is older than $NEWEST; not marking it Latest"
+          fi
+          if [ -s notes.md ]; then
+            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --verify-tag "$LATEST_FLAG" --title "$RELEASE_TAG" --notes-file notes.md
+          else
+            echo "::warning::No CHANGELOG.md section for $VERSION; using generated notes"
+            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --verify-tag "$LATEST_FLAG" --title "$RELEASE_TAG" --generate-notes
+          fi
