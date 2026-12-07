@@ -15,7 +15,9 @@ import {
   v2AdapterInternals,
 } from "../src/v2-adapter.js"
 
-const { bodyFrom, sessionIDFrom, toolResultToV2, v1EventPayload } = v2AdapterInternals
+import { createEventTranslator, isLimitedToDefinition, v1Messages } from "../src/v2-translate.js"
+
+const { bodyFrom, sessionIDFrom, toolResultToV2 } = v2AdapterInternals
 
 // ---------------------------------------------------------------------------
 // Module shape (dual host)
@@ -54,7 +56,8 @@ test("translatePromptBody maps v1 parts onto v2 text", () => {
   const translated = translatePromptBody({
     agent: "goal",
     messageID: "msg_1",
-    model: "anthropic/claude",
+    model: { providerID: "anthropic", modelID: "claude" },
+    variant: "high",
     parts: [
       { type: "text", text: "Continue the goal." },
       {
@@ -67,7 +70,10 @@ test("translatePromptBody maps v1 parts onto v2 text", () => {
   assert.equal(translated.agent, "goal")
   assert.equal(translated.body.text, "Continue the goal.\n[continue]")
   assert.equal(translated.body.id, "msg_1")
-  assert.equal(translated.body.model, "anthropic/claude")
+  // v2 rejects a prompt body with unknown keys; agent and model go on the session.
+  assert.deepEqual(translated.model, { id: "claude", providerID: "anthropic", variant: "high" })
+  assert.equal(translated.body.model, undefined)
+  assert.equal(translated.body.variant, undefined)
   assert.equal(translated.body.parts, undefined)
   assert.equal(translated.body.agent, undefined)
   assert.deepEqual(translated.body.metadata, {
@@ -132,7 +138,18 @@ function injectedServiceClient() {
 
 test("session client bridges v1 SDK method names onto live v2 routes", async () => {
   const fetchMock = mockFetchRouter([
-    { method: "GET", path: "/api/session/ses_A/message", body: { data: [], cursor: "c1" } },
+    {
+      method: "GET",
+      path: "/api/session/ses_A/message",
+      // Newest first, as the route answers.
+      body: {
+        data: [
+          { id: "msg_2", type: "assistant", content: [{ type: "text", text: "hi" }] },
+          { id: "msg_1", type: "user", text: "hello" },
+        ],
+        cursor: {},
+      },
+    },
     { method: "GET", path: "/api/session/ses_A", body: { data: { id: "ses_A" } } },
     { method: "POST", path: "/api/session/ses_A/prompt", body: { data: { id: "msg_1" } } },
     { method: "POST", path: "/api/session", body: { data: { id: "ses_child" } } },
@@ -144,15 +161,19 @@ test("session client bridges v1 SDK method names onto live v2 routes", async () 
     const client = injectedServiceClient()
     const session = client.session
 
-    // messages: flat shape, singular route
-    const messages = await session.messages({ sessionID: "ses_A", limit: 5 })
-    assert.deepEqual(messages, { data: [], cursor: "c1" })
-    assert.equal(fetchMock.calls.at(-1).method, "GET")
-    assert.equal(fetchMock.calls.at(-1).url, "http://127.0.0.1:45999/api/session/ses_A/message?limit=5")
-
-    // messages: legacy shape lands on the same route
-    await session.messages({ path: { id: "ses_A" }, query: {} })
-    assert.equal(fetchMock.calls.at(-1).url, "http://127.0.0.1:45999/api/session/ses_A/message")
+    // messages: either argument shape, oldest first, v1-shaped
+    for (const input of [{ sessionID: "ses_A" }, { path: { id: "ses_A" }, query: {} }]) {
+      const { data } = await session.messages(input)
+      assert.deepEqual(data.map((message) => [message.info.id, message.info.role, message.parts[0].text]), [
+        ["msg_1", "user", "hello"],
+        ["msg_2", "assistant", "hi"],
+      ])
+      assert.equal(data[1].info.parentID, "msg_1")
+      assert.equal(fetchMock.calls.at(-1).method, "GET")
+      assert.equal(new URL(fetchMock.calls.at(-1).url).pathname, "/api/session/ses_A/message")
+    }
+    const limited = await session.messages({ sessionID: "ses_A", limit: 1 })
+    assert.deepEqual(limited.data.map((message) => message.info.id), ["msg_2"])
 
     // get
     await session.get({ sessionID: "ses_A" })
@@ -222,24 +243,63 @@ test("session client surfaces HTTP failures as rejections, not fake successes", 
   }
 })
 
-test("prompt switches the session agent before prompting when ctx offers switchAgent", async () => {
-  const switchCalls = []
+test("prompt switches agent and model, waits for the run and returns the answer", async () => {
+  const calls = []
+  const record = (name, result) => async (input) => {
+    calls.push([name, input])
+    return result
+  }
   const ctx = {
     session: {
-      switchAgent: async (input) => {
-        switchCalls.push(input)
-      },
+      get: record("get", { id: "ses_A", agent: "build", model: { id: "m1", providerID: "p" } }),
+      switchAgent: record("switchAgent"),
+      switchModel: record("switchModel"),
+      prompt: record("prompt", { id: "msg_1" }),
+      wait: record("wait"),
+      context: record("context", [
+        { id: "msg_1", type: "user", text: "check" },
+        { id: "msg_2", type: "assistant", content: [{ type: "text", text: "[audit:approved]" }] },
+        { id: "msg_3", type: "idle" },
+      ]),
     },
   }
-  const fetchMock = mockFetchRouter([{ method: "POST", path: "/api/session/ses_A/prompt", body: { data: { id: "msg_1" } } }])
-  try {
-    const client = createV2ServiceClient(ctx, { service: { url: "http://127.0.0.1:45999", password: "pw" } })
-    await client.session.prompt({ sessionID: "ses_A", agent: "goal", parts: [{ type: "text", text: "work" }] })
-    assert.deepEqual(switchCalls, [{ sessionID: "ses_A", agent: "goal" }])
-    assert.deepEqual(fetchMock.calls.at(-1).body, { text: "work" })
-  } finally {
-    fetchMock.restore()
+  const client = createV2ServiceClient(ctx)
+  const answer = await client.session.prompt({
+    sessionID: "ses_A",
+    agent: "goal-verify",
+    model: { providerID: "p", modelID: "m2" },
+    parts: [{ type: "text", text: "check" }],
+  })
+  assert.deepEqual(calls.map(([name]) => name), ["get", "switchAgent", "switchModel", "prompt", "wait", "context"])
+  assert.deepEqual(calls[1][1], { sessionID: "ses_A", agent: "goal-verify" })
+  assert.deepEqual(calls[2][1], { sessionID: "ses_A", model: { id: "m2", providerID: "p" } })
+  assert.deepEqual(calls[3][1], { sessionID: "ses_A", text: "check" })
+  assert.equal(answer.data.parts[0].text, "[audit:approved]")
+
+  // Nothing to switch: no switch entries in the transcript.
+  calls.length = 0
+  await client.session.promptAsync({
+    sessionID: "ses_A",
+    agent: "build",
+    model: { providerID: "p", modelID: "m1" },
+    parts: [{ type: "text", text: "go" }],
+  })
+  assert.deepEqual(calls.map(([name]) => name), ["get", "prompt"])
+})
+
+test("an audit prompt is refused when its agent cannot be selected", async () => {
+  const prompts = []
+  const session = {
+    get: async () => ({ id: "ses_A", agent: "build" }),
+    prompt: async (input) => prompts.push(input),
   }
+  const audit = { sessionID: "ses_A", agent: "goal-verify", parts: [{ type: "text", text: "check" }] }
+  await assert.rejects(createV2ServiceClient({ session }).session.prompt(audit), /cannot switch/)
+  session.switchAgent = async () => {
+    throw new Error("no such agent")
+  }
+  await assert.rejects(createV2ServiceClient({ session }).session.prompt(audit), /no such agent/)
+  assert.equal(prompts.length, 0)
 })
 
 test("unavailable surfaces are omitted instead of faked (todo/children/status/app/tui)", () => {
@@ -265,19 +325,139 @@ test("toolResultToV2 maps v1 tool results onto v2 Tool.Result", () => {
   assert.deepEqual(toolResultToV2({}), { content: "{}" })
 })
 
-test("v1EventPayload wraps flat v2 events and backfills message.updated ids", () => {
-  const payload = v1EventPayload("/proj", {
-    type: "message.updated",
-    info: { id: "msg_9", sessionID: "ses_9" },
+// The event shapes below are the ones opencode 2.2.5 publishes: payload under
+// `data`, and no location on the events of a run.
+const run = (type, data = {}, id = `evt_${type}`) => ({ id, created: 5, type, data: { sessionID: "ses_1", ...data } })
+
+test("a recorded v2 turn becomes the v1 events the plugin reads", () => {
+  const { translate, statuses } = createEventTranslator()
+  assert.deepEqual(translate(run("session.execution.started")).map((event) => event.type), ["session.status"])
+  assert.equal(statuses().ses_1.type, "busy")
+  assert.deepEqual(translate(run("session.inbox.delivered", { inboxID: "msg_u" })), [])
+  assert.deepEqual(
+    translate(run("session.step.started", { assistantMessageID: "msg_a", agent: "build", model: { id: "m", providerID: "p" }, started: 1 })),
+    [],
+  )
+  const tokens = { input: 10, output: 2, reasoning: 0, cache: { read: 0, write: 0 } }
+  const [updated] = translate(run("session.step.ended", { assistantMessageID: "msg_a", finish: "stop", cost: 0.1, tokens }))
+  assert.equal(updated.type, "message.updated")
+  assert.deepEqual(updated.properties.info, {
+    id: "msg_a",
+    sessionID: "ses_1",
+    role: "assistant",
+    parentID: "msg_u",
+    agent: "build",
+    modelID: "m",
+    providerID: "p",
+    finish: "stop",
+    cost: 0.1,
+    tokens,
+    time: { created: 1, completed: 5 },
   })
-  assert.deepEqual(payload, {
-    directory: "/proj",
-    event: {
-      type: "message.updated",
-      properties: { info: { id: "msg_9", sessionID: "ses_9" }, messageID: "msg_9", sessionID: "ses_9" },
-    },
-  })
-  assert.equal(v1EventPayload("/proj", { notAnEvent: true }), undefined)
+  assert.deepEqual(translate(run("session.execution.succeeded")), [
+    { id: "evt_session.execution.succeeded", type: "session.idle", properties: { sessionID: "ses_1" } },
+  ])
+  assert.equal(statuses().ses_1.type, "idle")
+})
+
+test("a host that also publishes session.idle still ends the turn once", () => {
+  for (const order of [
+    ["session.execution.succeeded", "session.idle"],
+    ["session.idle", "session.execution.succeeded"],
+  ]) {
+    const { translate } = createEventTranslator()
+    for (let turn = 0; turn < 2; turn++) {
+      translate(run("session.execution.started"))
+      const idles = order.flatMap((type) => translate(run(type))).filter((event) => event.type === "session.idle")
+      assert.equal(idles.length, 1, `${order.join(" then ")}, turn ${turn}`)
+    }
+  }
+})
+
+test("failed and interrupted runs report their error before the idle", () => {
+  const outcome = (type, data) =>
+    createEventTranslator()
+      .translate(run(type, data))
+      .map((event) => [event.type, event.properties.error?.name])
+  assert.deepEqual(outcome("session.execution.failed", { error: { type: "provider.auth", message: "no" } }), [
+    ["session.error", "provider.auth"],
+    ["session.idle", undefined],
+  ])
+  assert.deepEqual(outcome("session.execution.interrupted", { reason: "user" }), [
+    ["session.error", "MessageAbortedError"],
+    ["session.idle", undefined],
+  ])
+  assert.deepEqual(outcome("session.execution.interrupted", { reason: "inactivity" })[0], ["session.error", "InactivityError"])
+  assert.deepEqual(outcome("session.execution.interrupted", { reason: "superseded" }), [])
+  assert.deepEqual(outcome("session.execution.interrupted", { reason: "shutdown" }), [])
+})
+
+test("v1Messages maps users, tools, compactions and plugin markers", () => {
+  const marker = { "opencode-goal-plugin": { kind: "continuation", id: "c1" } }
+  const messages = v1Messages(
+    [
+      { id: "u1", type: "user", text: "continue", metadata: marker },
+      { id: "x1", type: "agent-switched" },
+      {
+        id: "a1",
+        type: "assistant",
+        model: { id: "m", providerID: "p" },
+        content: [
+          { type: "tool", id: "call_1", name: "read", state: { status: "completed", content: [{ type: "text", text: "body" }] } },
+          { type: "text", text: "done" },
+        ],
+      },
+      { id: "c1", type: "compaction", status: "failed", reason: "manual" },
+    ],
+    "ses_1",
+  )
+  assert.deepEqual(messages.map((message) => [message.info.id, message.info.role]), [
+    ["u1", "user"],
+    ["a1", "assistant"],
+    ["c1", "user"],
+  ])
+  assert.equal(messages[0].parts[0].synthetic, true)
+  assert.deepEqual(messages[0].parts[0].metadata, marker)
+  assert.equal(messages[1].info.parentID, "u1")
+  assert.equal(messages[1].parts[0].callID, "call_1")
+  assert.equal(messages[1].parts[0].tool, "read")
+  assert.equal(messages[1].parts[0].state.output, "body")
+  assert.equal(messages[2].parts[0].type, "compaction")
+  // Never a pending request the v1 body would try to delete.
+  assert.equal(messages[2].parts[0].auto, true)
+})
+
+test("the turn before a compaction stays readable after it", async () => {
+  const fake = fakeV1Factory()
+  const { ctx, state } = createFakeContext()
+  let context = [
+    { id: "u1", type: "user", text: "go" },
+    { id: "a1", type: "assistant", content: [{ type: "text", text: "[goal:complete]" }] },
+  ]
+  ctx.session.context = async () => context
+  const dispose = await createV2Setup({ GoalPlugin: fake.GoalPlugin })(ctx)
+  const { client } = fake.calls.factory[0].context
+  const ids = async () => (await client.session.messages({ sessionID: "ses_1" })).data.map((message) => message.info.id)
+
+  await state.sessionHooks.get("compaction")({ sessionID: "ses_1", system: [], messages: [] })
+  // A compaction that did not land leaves the context as it was.
+  assert.deepEqual(await ids(), ["u1", "a1"])
+  context = [{ id: "c1", type: "compaction", status: "completed", reason: "manual" }]
+  assert.deepEqual(await ids(), ["u1", "a1", "c1"])
+
+  await dispose()
+})
+
+test("isLimitedToDefinition rejects an allow-all added behind the deny rules", () => {
+  const definition = { permission: { "*": "deny", read: "allow" } }
+  const rule = (action, effect) => ({ action, resource: "*", effect })
+  const own = [rule("*", "deny"), rule("read", "allow"), rule("edit", "deny")]
+  assert.equal(isLimitedToDefinition({ permissions: own }, definition), true)
+  assert.equal(isLimitedToDefinition({ permissions: [rule("*", "allow"), ...own] }, definition), true)
+  assert.equal(isLimitedToDefinition({ permissions: [...own, rule("*", "allow")] }, definition), false)
+  assert.equal(isLimitedToDefinition({ permissions: [...own, rule("shell", "ask")] }, definition), false)
+  assert.equal(isLimitedToDefinition({ permissions: [rule("read", "allow")] }, definition), false)
+  assert.equal(isLimitedToDefinition(undefined, definition), false)
 })
 
 // ---------------------------------------------------------------------------
@@ -305,7 +485,9 @@ function createFakeContext({ directory = "/tmp/fake-project", events } = {}) {
     addedTools: new Map(),
     toolHooks: new Map(),
     sessionHooks: new Map(),
-    agentDrafts: [],
+    agents: new Map(),
+    commands: new Map(),
+    prompts: [],
     signals: [],
   }
   const ctx = {
@@ -335,19 +517,29 @@ function createFakeContext({ directory = "/tmp/fake-project", events } = {}) {
         return { dispose: async () => {} }
       },
       switchAgent: async () => {},
+      get: async ({ sessionID }) => ({ id: sessionID, location: { directory: state.directories?.[sessionID] ?? directory } }),
+      prompt: async (input) => {
+        state.prompts.push(input)
+        return { id: "msg_prompted" }
+      },
     },
     agent: {
+      list: async () => ({ data: [...state.agents.values()] }),
       transform: async (fn) => {
-        const draft = {
-          added: [],
-          list: () => [],
-          get: () => undefined,
-          update: () => {},
-          remove: () => {},
-          add: (agent) => draft.added.push(agent),
-        }
-        state.agentDrafts.push(draft)
-        await fn(draft)
+        await fn({
+          get: (id) => state.agents.get(id),
+          update: (id, updater) => {
+            if (!state.agents.has(id)) state.agents.set(id, { id, mode: "all", hidden: false, permissions: [{ action: "*", resource: "*", effect: "allow" }] })
+            updater(state.agents.get(id))
+          },
+        })
+        return { dispose: async () => {} }
+      },
+    },
+    command: {
+      list: async () => ({ data: [...state.commands.values()] }),
+      transform: async (fn) => {
+        await fn({ add: (command) => state.commands.set(command.name, command) })
         return { dispose: async () => {} }
       },
     },
@@ -384,14 +576,21 @@ function fakeV1Factory() {
     config: async (config) => {
       config.agent ||= {}
       config.agent.goal = { description: "goal agent", mode: "primary", prompt: "p" }
-      config.agent["goal-verify"] = { description: "verifier", mode: "subagent", hidden: true }
+      config.agent["goal-verify"] = {
+        description: "verifier",
+        mode: "subagent",
+        hidden: true,
+        prompt: "verify",
+        permission: { "*": "deny", read: "allow" },
+        tools: { write: false },
+      }
     },
     "chat.message": async (input, output) => {
       calls.chatMessage.push({ input, output })
     },
     "command.execute.before": async (input, output) => {
       calls.command.push({ input, output })
-      output.parts = [{ type: "text", text: "framed reply" }]
+      output.parts = [{ type: "text", text: "framed reply", metadata: { "opencode-goal-plugin": { kind: "command" } } }]
     },
     event: async (payload) => {
       calls.events.push(payload)
@@ -448,6 +647,8 @@ test("setup registers tools with JSON-Schema inputs and maps results", async () 
   assert.equal(tool.description, "Return goal state.")
   assert.equal(tool.input.type, "object")
   assert.equal(tool.input.properties.verbose.type, "boolean")
+  // Offered to the model by name, not only inside Code Mode.
+  assert.deepEqual(tool.options, { codemode: false })
 
   const result = await tool.execute({ verbose: true }, { sessionID: "ses_1", id: "call_1", signal: "SIG" })
   assert.deepEqual(result, { content: "status\nidle", metadata: { k: 1 } })
@@ -502,20 +703,33 @@ test("prompt hook bridges chat.message and routes /goal text through the command
   const prompt = state.sessionHooks.get("prompt")
   assert.ok(prompt, "prompt hook wired")
 
-  // Ordinary user text reaches chat.message with the prompt parts.
-  await prompt({ sessionID: "ses_1", messageID: "msg_1", prompt: { parts: [{ type: "text", text: "hello" }] } })
+  // Ordinary user text reaches chat.message and is left as typed.
+  const plain = { sessionID: "ses_1", messageID: "msg_1", prompt: { text: "hello" }, delivery: "steer" }
+  await prompt(plain)
   assert.equal(fake.calls.chatMessage.at(-1).input.sessionID, "ses_1")
   assert.equal(fake.calls.chatMessage.at(-1).input.messageID, "msg_1")
   assert.equal(fake.calls.command.length, 0)
+  assert.equal(plain.prompt.text, "hello")
 
-  // /goal text is routed through the v1 command handler for state effects,
-  // then correlated via chat.message with the framed parts.
-  await prompt({ sessionID: "ses_1", messageID: "msg_2", prompt: { parts: [{ type: "text", text: "/goal pause" }] } })
+  // /goal text runs the v1 command handler, and its framed text with the plugin
+  // marker is what the model and the transcript get.
+  const command = { sessionID: "ses_1", messageID: "msg_2", prompt: { text: "/goal pause" }, delivery: "steer" }
+  await prompt(command)
   assert.equal(fake.calls.command.length, 1)
   assert.equal(fake.calls.command.at(-1).input.command, "goal")
   assert.equal(fake.calls.command.at(-1).input.arguments, "pause")
-  assert.equal(fake.calls.chatMessage.at(-1).input.messageID, "msg_2")
-  assert.deepEqual(fake.calls.chatMessage.at(-1).output.parts, [{ type: "text", text: "framed reply" }])
+  assert.equal(command.prompt.text, "framed reply")
+  assert.deepEqual(command.metadata, { "opencode-goal-plugin": { kind: "command" } })
+  const { input, output } = fake.calls.chatMessage.at(-1)
+  assert.equal(input.messageID, "msg_2")
+  assert.equal(output.parts.length, 1)
+  assert.equal(output.parts[0].text, "framed reply")
+  assert.equal(output.parts[0].messageID, "msg_2")
+  assert.equal(output.parts[0].synthetic, true)
+
+  // Another word that starts the same is not the command.
+  await prompt({ sessionID: "ses_1", messageID: "msg_3", prompt: { text: "/goalkeeper stats" } })
+  assert.equal(fake.calls.command.length, 1)
 
   await dispose()
 })
@@ -527,7 +741,7 @@ test("v2CommandTextBridge: false disables the /goal text bridge", async () => {
   const dispose = await createV2Setup({ GoalPlugin: fake.GoalPlugin })(ctx)
 
   const prompt = state.sessionHooks.get("prompt")
-  await prompt({ sessionID: "ses_1", messageID: "msg_3", prompt: { parts: [{ type: "text", text: "/goal pause" }] } })
+  await prompt({ sessionID: "ses_1", messageID: "msg_3", prompt: { text: "/goal pause" } })
   assert.equal(fake.calls.command.length, 0)
   assert.equal(fake.calls.chatMessage.length, 1)
 
@@ -541,8 +755,9 @@ test("compaction hook is bridged onto session.hook('compaction')", async () => {
 
   const compaction = state.sessionHooks.get("compaction")
   assert.ok(compaction, "compaction wired")
-  await compaction({ sessionID: "ses_1" })
-  assert.deepEqual(fake.calls.compacting.at(-1).output.context, ["goal summary context"])
+  const input = { sessionID: "ses_1", system: [{ type: "text", text: "Summarize." }], messages: [] }
+  await compaction(input)
+  assert.deepEqual(input.system.map((block) => block.text), ["Summarize.", "goal summary context"])
 
   await dispose()
 })
@@ -558,40 +773,140 @@ test("context hook splices the system array when the system transform fires", as
   await contextHook({ sessionID: "ses_1", system })
   assert.equal(system.length, 2)
   assert.equal(system[0].text, "base prompt")
-  assert.match(system[1], /<opencode_goal_plugin id='g1'>/)
+  assert.equal(system[1].type, "text")
+  assert.match(system[1].text, /<opencode_goal_plugin id='g1'>/)
 
   await dispose()
 })
 
-test("config hook output is registered through agent.transform", async () => {
+test("agents get the v1 definition as a v2 system prompt and rules", async () => {
   const fake = fakeV1Factory()
   const { ctx, state } = createFakeContext()
   const dispose = await createV2Setup({ GoalPlugin: fake.GoalPlugin })(ctx)
 
-  assert.equal(state.agentDrafts.length, 1)
-  const names = state.agentDrafts[0].added.map((agent) => agent.name ?? agent)
-  assert.ok(names.includes("goal"))
-  assert.ok(names.includes("goal-verify"))
+  assert.equal(state.agents.get("goal").system, "p")
+  const verifier = state.agents.get("goal-verify")
+  assert.equal(verifier.system, "verify")
+  assert.equal(verifier.mode, "subagent")
+  assert.equal(verifier.hidden, true)
+  assert.deepEqual(verifier.permissions, [
+    { action: "*", resource: "*", effect: "deny" },
+    { action: "read", resource: "*", effect: "allow" },
+    { action: "write", resource: "*", effect: "deny" },
+  ])
 
   await dispose()
 })
 
-test("event subscription wraps flat v2 events for the v1 event handler", async () => {
+const auditPrompt = { sessionID: "ses_child", agent: "goal-verify", parts: [{ type: "text", text: "check" }] }
+
+test("the verifier's rules are restored when the host added the config's allow-all", async () => {
+  const fake = fakeV1Factory()
+  const { ctx, state } = createFakeContext()
+  const dispose = await createV2Setup({ GoalPlugin: fake.GoalPlugin })(ctx)
+  const { client } = fake.calls.factory[0].context
+
+  state.agents.get("goal-verify").permissions.push({ action: "*", resource: "*", effect: "allow" })
+  await client.session.promptAsync(auditPrompt)
+  assert.equal(state.prompts.length, 1)
+  assert.equal(state.agents.get("goal-verify").permissions.at(-1).effect, "deny")
+
+  // A host where the rules cannot be restored gets no audit at all.
+  state.agents.get("goal-verify").permissions.push({ action: "*", resource: "*", effect: "allow" })
+  ctx.agent.transform = async () => {}
+  await assert.rejects(client.session.promptAsync(auditPrompt), /cannot safely use unrestricted agent/)
+  assert.equal(state.prompts.length, 1)
+
+  await dispose()
+})
+
+test("a user's own agent under the verifier's name is kept and never audits", async () => {
+  for (const when of ["before the plugin", "after the plugin"]) {
+    const fake = fakeV1Factory()
+    const { ctx, state } = createFakeContext()
+    const own = { id: "goal-verify", system: "mine", permissions: [] }
+    if (when === "before the plugin") state.agents.set("goal-verify", own)
+    const dispose = await createV2Setup({ GoalPlugin: fake.GoalPlugin })(ctx)
+    if (when === "after the plugin") state.agents.set("goal-verify", own)
+
+    const { client } = fake.calls.factory[0].context
+    await assert.rejects(client.session.promptAsync(auditPrompt), /cannot safely use existing agent/, when)
+    assert.deepEqual(state.agents.get("goal-verify"), { id: "goal-verify", system: "mine", permissions: [] })
+    await dispose()
+  }
+})
+
+test("the goal command sends /goal text and takes its name back from the config", async () => {
   const events = eventQueue()
   const fake = fakeV1Factory()
   const { ctx, state } = createFakeContext({ events })
   const dispose = await createV2Setup({ GoalPlugin: fake.GoalPlugin })(ctx)
 
-  events.push({ type: "session.idle", sessionID: "ses_1" })
-  await waitFor(() => fake.calls.events.length > 0, "event dispatch")
+  const own = state.commands.get("goal")
+  await own.execute({ sessionID: "ses_1", prompt: { text: "ship it" }, delivery: "steer" })
+  assert.deepEqual(state.prompts, [{ sessionID: "ses_1", text: "/goal ship it", delivery: "steer" }])
+
+  state.commands.set("goal", { name: "goal", description: "from the config" })
+  events.push({ id: "evt_1", type: "plugin.updated", location: { directory: "/tmp/fake-project" }, data: {} })
+  await waitFor(() => state.commands.get("goal").description === own.description, "the command to be registered again")
+
+  await dispose()
+})
+
+test("a finished v2 run reaches the v1 event handler as session.idle", async () => {
+  const events = eventQueue()
+  const fake = fakeV1Factory()
+  const { ctx } = createFakeContext({ events })
+  const dispose = await createV2Setup({ GoalPlugin: fake.GoalPlugin })(ctx)
+
+  events.push(run("session.execution.started"))
+  events.push(run("session.execution.succeeded"))
+  await waitFor(() => fake.calls.events.length === 2, "event dispatch")
   const payload = fake.calls.events.at(-1)
   assert.equal(payload.directory, "/tmp/fake-project")
   assert.equal(payload.event.type, "session.idle")
   assert.equal(payload.event.properties.sessionID, "ses_1")
 
-  events.push({ type: "message.updated", info: { id: "msg_9", sessionID: "ses_9" } })
-  await waitFor(() => fake.calls.events.length > 1, "message.updated dispatch")
-  assert.equal(fake.calls.events.at(-1).event.properties.messageID, "msg_9")
+  await dispose()
+})
+
+test("events of another directory's sessions are ignored", async () => {
+  const events = eventQueue()
+  const fake = fakeV1Factory()
+  const { ctx, state } = createFakeContext({ events })
+  state.directories = { ses_other: "/tmp/other-project" }
+  const dispose = await createV2Setup({ GoalPlugin: fake.GoalPlugin })(ctx)
+
+  events.push({ id: "evt_1", type: "session.execution.succeeded", data: { sessionID: "ses_other" } })
+  events.push(run("session.execution.succeeded"))
+  await waitFor(() => fake.calls.events.length > 0, "event dispatch")
+  assert.deepEqual(fake.calls.events.map(({ event }) => event.properties.sessionID), ["ses_1"])
+
+  await dispose()
+})
+
+test("an idle waits for the session's previous idle pass; other events do not", async () => {
+  const events = eventQueue()
+  const fake = fakeV1Factory()
+  const seen = []
+  const releases = []
+  fake.hooks.event = async ({ event }) => {
+    seen.push(event.type)
+    if (event.type === "session.idle") await new Promise((resolve) => releases.push(resolve))
+  }
+  const { ctx } = createFakeContext({ events })
+  const dispose = await createV2Setup({ GoalPlugin: fake.GoalPlugin })(ctx)
+
+  events.push(run("session.execution.succeeded", {}, "evt_1"))
+  events.push(run("session.execution.started", {}, "evt_2"))
+  events.push(run("session.execution.succeeded", {}, "evt_3"))
+  await waitFor(() => seen.length === 2, "the first idle and the next start")
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.deepEqual(seen, ["session.idle", "session.status"])
+  releases.shift()()
+  await waitFor(() => seen.length === 3, "the second idle")
+  assert.equal(seen[2], "session.idle")
+  releases.shift()()
 
   await dispose()
 })
@@ -661,52 +976,27 @@ test("real GoalPlugin loads under a fake v2 context and registers its tools", as
   assert.ok(state.sessionHooks.has("prompt"))
   assert.ok(state.sessionHooks.has("compaction"))
   assert.ok(state.sessionHooks.has("context"))
-  assert.ok(state.agentDrafts.length >= 1)
+  assert.ok(state.agents.has("goal"))
+  assert.ok(state.commands.has("goal"))
 
   await dispose()
 })
 
-test("session.deleteMessage sends DELETE to the message route, from either shape", async () => {
-  const fetchMock = mockFetchRouter([
-    { method: "DELETE", path: "/api/session/ses_A/message/msg%2F1", body: { data: true } },
-  ])
-  try {
-    const { session } = injectedServiceClient()
-    // flat shape
-    assert.deepEqual(await session.deleteMessage({ sessionID: "ses_A", messageID: "msg/1" }), { data: true })
-    // legacy shape
-    await session.deleteMessage({ path: { id: "ses_A", messageID: "msg/1" } })
-    assert.equal(fetchMock.calls.length, 2)
-    for (const call of fetchMock.calls) {
-      assert.equal(call.method, "DELETE")
-      assert.equal(call.url, "http://127.0.0.1:45999/api/session/ses_A/message/msg%2F1")
-    }
-    assert.throws(() => session.deleteMessage({ messageID: "msg/1" }), /requires a sessionID/)
-    assert.throws(() => session.deleteMessage({ sessionID: "ses_A" }), /requires a messageID/)
-  } finally {
-    fetchMock.restore()
-  }
-})
-
-test("session.summarize posts the model to the v2 summarize route", async () => {
-  const fetchMock = mockFetchRouter([
-    { method: "POST", path: "/api/session/ses_A/summarize", body: { data: true } },
-  ])
+test("session.summarize asks v2 to compact, from either shape", async () => {
+  const fetchMock = mockFetchRouter([{ method: "POST", path: "/api/session/ses_A/compact", body: { data: { id: "msg_1" } } }])
   try {
     const { session } = injectedServiceClient()
     const model = { providerID: "anthropic", modelID: "claude-x" }
-    // flat shape
-    assert.deepEqual(await session.summarize({ sessionID: "ses_A", ...model }), { data: true })
-    // legacy shape
+    await session.summarize({ sessionID: "ses_A", ...model })
     await session.summarize({ path: { id: "ses_A" }, body: model })
     assert.equal(fetchMock.calls.length, 2)
-    for (const call of fetchMock.calls) {
-      assert.equal(call.method, "POST")
-      assert.equal(call.url, "http://127.0.0.1:45999/api/session/ses_A/summarize")
-      assert.deepEqual(call.body, model)
-    }
+    // v2 compacts with the session's model and rejects unknown keys.
+    for (const call of fetchMock.calls) assert.deepEqual(call.body, {})
     assert.throws(() => session.summarize({ ...model }), /requires a sessionID/)
   } finally {
     fetchMock.restore()
   }
+  const compacted = []
+  await createV2ServiceClient({ session: { compact: async (input) => compacted.push(input) } }).session.summarize({ sessionID: "ses_A" })
+  assert.deepEqual(compacted, [{ sessionID: "ses_A" }])
 })

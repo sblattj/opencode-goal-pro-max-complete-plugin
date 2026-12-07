@@ -4,35 +4,41 @@
 // `default.server(input, options)`, v2 hosts call `default.setup(ctx)` and
 // ignore `server`. This file owns the v2 side of that pair:
 //
-//   * a hand-rolled HTTP client that stands in for v1's injected SDK client
-//     (the v2 setup context carries no client). It reads the host's service
-//     endpoint from service.json, speaks Basic auth, and bridges the v1 SDK's
-//     method names onto the routes opencode 2.x actually serves —
-//     `prompt_async` → `/prompt`, `abort` → `/interrupt`, `update` →
-//     `PATCH /session/{id}`, `messages` → the singular `/message`.
+//   * a client that stands in for v1's injected SDK client (the v2 setup
+//     context carries none). It calls the in-process `ctx.session.*` methods
+//     and falls back to the host's HTTP API, found through service.json, for
+//     any method a host does not expose. In-process comes first because a
+//     private server (`opencode --standalone`, plain `opencode serve`) writes
+//     no service.json, and the file may belong to another server.
+//   * v2 -> v1 translation of messages and events (v2-translate.js).
 //   * zod → JSON-Schema tool registration through `ctx.tool.transform`.
 //   * per-hook bridges for every mappable v1 hook kind, each registered
 //     quietly so an unsupported surface degrades instead of failing the load.
 //
 // Deliberately NOT used: `@opencode-ai/sdk` (not a dependency of this package,
 // and its v2 error interceptor turns non-JSON 404/405 responses into silent
-// `data: undefined` fake successes). Plain `fetch` against a route table that
-// was probed live against opencode 2.0.14 is cheaper to verify.
+// `data: undefined` fake successes).
 //
-// Omitted v1 surfaces (all 404 on 2.0.14) fail soft inside the plugin body by
-// its own design: `session.todo`/`children`/`status`, `config.providers`,
-// `client.tui.showToast`, `client.app.log`. The adapter must not invent
-// methods that fake success for them.
+// v1 surfaces with no v2 counterpart fail soft inside the plugin body by its
+// own design: `session.todo`, `session.deleteMessage`, `config.providers`,
+// `client.tui.showToast`, `client.app.log`. The adapter must not invent methods
+// that fake success for them.
 
 import { promises as fs } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
+import {
+  PLUGIN_METADATA_KEY,
+  applyV1AgentDefinition,
+  createEventTranslator,
+  isLimitedToDefinition,
+  toolContentText,
+  v1Messages,
+  v1UserTextPart,
+} from "./v2-translate.js"
 
 const SERVICE_FILE_RETRY_DELAYS_MS = [250, 500, 1000, 2000]
-
-// Wire identifier shared with the v1 body (part-level continuation nonces).
-const PLUGIN_METADATA_KEY = "opencode-goal-plugin"
 
 // ---------------------------------------------------------------------------
 // Host sniffing. The primary discriminator is structural: which method the
@@ -136,15 +142,24 @@ function queryFrom(input) {
     : undefined
 }
 
-function messageQueryString(query) {
-  if (!query) return ""
-  const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(query)) {
-    if (typeof value === "string" && value) params.set(key, value)
-    else if (typeof value === "number" && Number.isFinite(value)) params.set(key, String(value))
-  }
-  const qs = params.toString()
-  return qs ? `?${qs}` : ""
+// The only keys the v2 routes accept; they reject a body with any other.
+// Enough for the turn that was just compacted; the plugin reads only recent ones.
+const MAX_COMPACTED_MESSAGES = 200
+const PROMPT_KEYS = ["id", "text", "files", "agents", "skills", "metadata", "delivery", "resume"]
+const CREATE_KEYS = ["id", "parentID", "title", "agent", "model", "location", "metadata", "permissions"]
+const UPDATE_KEYS = ["title", "metadata", "permissions", "archived"]
+
+function pick(source, keys) {
+  const out = {}
+  for (const key of keys) if (source?.[key] !== undefined) out[key] = source[key]
+  return out
+}
+
+function v2ModelRef(model, variant) {
+  const id = model?.modelID ?? model?.id
+  if (typeof id !== "string" || !id || typeof model?.providerID !== "string" || !model.providerID) return undefined
+  const chosen = variant ?? model.variant
+  return { id, providerID: model.providerID, ...(typeof chosen === "string" && chosen ? { variant: chosen } : {}) }
 }
 
 // Translate a v1 prompt body (parts[]-based) onto v2's text-based
@@ -153,15 +168,11 @@ function messageQueryString(query) {
 //   * part-level `metadata["opencode-goal-plugin"]` (the continuation nonce)
 //     is hoisted to message-level `metadata` so correlation can survive
 //   * `messageID` → `id`
-//   * `agent` is returned separately; the caller best-effort switches the
-//     session agent through ctx.session.switchAgent before prompting.
+//   * `agent` and `model`/`variant` are returned separately: v2 sets them on the
+//     session, not per prompt.
 export function translatePromptBody(body) {
   const source = body && typeof body === "object" ? body : {}
-  const translated = {}
-  for (const [key, value] of Object.entries(source)) {
-    if (key === "parts" || key === "agent" || key === "messageID") continue
-    translated[key] = value
-  }
+  const translated = pick(source, PROMPT_KEYS)
   const parts = Array.isArray(source.parts) ? source.parts : []
   const texts = []
   const metadata = {}
@@ -183,6 +194,7 @@ export function translatePromptBody(body) {
   return {
     body: translated,
     agent: typeof source.agent === "string" && source.agent ? source.agent : undefined,
+    model: v2ModelRef(source.model, source.variant),
   }
 }
 
@@ -260,57 +272,115 @@ export function createV2ServiceClient(ctx = {}, options = {}) {
     return sessionID
   }
 
-  const prompt = async (operation, input) => {
-    const sessionID = requireSessionID(operation, input)
-    const translated = translatePromptBody(bodyFrom(input))
-    if (translated.agent && typeof ctx?.session?.switchAgent === "function") {
-      try {
-        await ctx.session.switchAgent({ sessionID, agent: translated.agent })
-      } catch {}
+  const sessionPath = (sessionID, suffix = "") => `/session/${encodeURIComponent(sessionID)}${suffix}`
+  // In-process method when the host has it, HTTP otherwise.
+  const call = (operation, method, args, http) =>
+    typeof ctx?.session?.[method] === "function" ? ctx.session[method](args) : send(operation, ...http)
+  const unwrap = (value) =>
+    value && typeof value === "object" && !Array.isArray(value) && "data" in value ? value.data : value
+
+  const getSession = async (sessionID) =>
+    unwrap(await call("get", "get", { sessionID }, ["GET", sessionPath(sessionID)]))
+
+  const listMessages = async (sessionID) => {
+    if (typeof ctx?.session?.context === "function") {
+      const current = unwrap(await ctx.session.context({ sessionID }))
+      // v2's context starts at the last compaction; v1 lists the whole session.
+      // Without the messages before it, a turn that ended in `[goal:complete]`
+      // and was compacted before the idle pass would be missed.
+      const earlier = current?.[0]?.type === "compaction" ? (options.compactedMessages?.get(sessionID) ?? []) : []
+      const seen = new Set(earlier.length ? current.map((message) => message.id) : [])
+      return v1Messages([...earlier.filter((message) => !seen.has(message.id)), ...(current ?? [])], sessionID)
     }
-    return send(operation, "POST", `/session/${encodeURIComponent(sessionID)}/prompt`, translated.body)
+    // The HTTP list is newest first; v1 callers read it oldest first.
+    const listed = unwrap(await send("messages", "GET", sessionPath(sessionID, "/message?order=desc&limit=200")))
+    return v1Messages(Array.isArray(listed) ? [...listed].reverse() : [], sessionID)
   }
 
-  return {
-    session: {
-      get: (input) =>
-        send("get", "GET", `/session/${encodeURIComponent(requireSessionID("get", input))}`),
-      // v1's plural /messages route 404s on 2.x; the message list is singular.
-      messages: (input) => {
-        const sessionID = requireSessionID("messages", input)
-        // Both SDK shapes put the list options in the query: legacy under
-        // `query`, flat as loose keys next to sessionID.
-        const query = queryFrom(input) ?? bodyFrom(input)
-        const qs = messageQueryString(query)
-        return send("messages", "GET", `/session/${encodeURIComponent(sessionID)}/message${qs}`)
-      },
-      prompt: (input) => prompt("prompt", input),
-      // v1's /prompt_async route 404s on 2.x; the continuation engine must
-      // not break, so async prompts ride the synchronous route.
-      promptAsync: (input) => prompt("promptAsync", input),
-      create: (input) => send("create", "POST", "/session", bodyFrom(input)),
-      // v1's POST /session/{id}/update 404s on 2.x; PATCH /session/{id} is it.
-      update: (input) =>
-        send("update", "PATCH", `/session/${encodeURIComponent(requireSessionID("update", input))}`, bodyFrom(input)),
-      summarize: (input) =>
-        send("summarize", "POST", `/session/${encodeURIComponent(requireSessionID("summarize", input))}/summarize`, bodyFrom(input)),
-      deleteMessage: (input) => {
-        const sessionID = requireSessionID("deleteMessage", input)
-        const messageID = input?.messageID ?? input?.path?.messageID
-        if (!messageID) throw new Error("OpenCode v2 service call requires a messageID (session.deleteMessage)")
-        return send(
-          "deleteMessage",
-          "DELETE",
-          `/session/${encodeURIComponent(sessionID)}/message/${encodeURIComponent(messageID)}`,
-        )
-      },
-      delete: (input) =>
-        send("delete", "DELETE", `/session/${encodeURIComponent(requireSessionID("delete", input))}`),
-      // v1's POST /session/{id}/abort 404s on 2.x; /interrupt is the route.
-      abort: (input) =>
-        send("abort", "POST", `/session/${encodeURIComponent(requireSessionID("abort", input))}/interrupt`),
+  const promptSession = async (operation, input) => {
+    const sessionID = requireSessionID(operation, input)
+    const { body, agent, model } = translatePromptBody(bodyFrom(input))
+    if (agent) await options.assertAgentUsable?.(agent)
+    if (agent || model) {
+      // Switching writes an entry into the transcript, so only do it on change.
+      const session = await getSession(sessionID).catch(() => undefined)
+      if (agent && session?.agent !== agent) {
+        if (typeof ctx?.session?.switchAgent === "function") {
+          await ctx.session.switchAgent({ sessionID, agent })
+        } else if (operation === "prompt") {
+          // Only audits use `prompt`, and an audit must never run under another
+          // agent's permissions.
+          throw new Error(`OpenCode v2 host cannot switch the session to agent ${JSON.stringify(agent)}`)
+        }
+      }
+      const current = session?.model
+      if (
+        model &&
+        current &&
+        typeof ctx?.session?.switchModel === "function" &&
+        (current.id !== model.id ||
+          current.providerID !== model.providerID ||
+          (model.variant !== undefined && current.variant !== model.variant))
+      ) {
+        await ctx.session.switchModel({ sessionID, model })
+      }
+    }
+    return {
+      sessionID,
+      response: await call(operation, "prompt", { sessionID, ...body }, ["POST", sessionPath(sessionID, "/prompt"), body]),
+    }
+  }
+
+  const session = {
+    get: async (input) => ({ data: await getSession(requireSessionID("get", input)) }),
+    messages: async (input) => {
+      const messages = await listMessages(requireSessionID("messages", input))
+      const limit = Number((queryFrom(input) ?? bodyFrom(input)).limit)
+      return { data: limit > 0 ? messages.slice(-limit) : messages }
+    },
+    // v2 prompts return once queued, which is what v1's promptAsync does.
+    promptAsync: async (input) => (await promptSession("promptAsync", input)).response,
+    // v1's prompt resolves with the finished answer, so wait for the run.
+    prompt: async (input) => {
+      const { sessionID } = await promptSession("prompt", input)
+      await call("wait", "wait", { sessionID }, ["POST", `/experimental${sessionPath(sessionID, "/wait")}`])
+      const answer = (await listMessages(sessionID)).findLast((message) => message.info.role === "assistant")
+      return { data: answer }
+    },
+    create: async (input) => {
+      const source = bodyFrom(input)
+      const body = pick(source, CREATE_KEYS)
+      const model = v2ModelRef(source.model, source.variant)
+      if (model) body.model = model
+      if (!body.location && options.directory) body.location = { directory: options.directory }
+      return { data: unwrap(await call("create", "create", body, ["POST", "/session", body])) }
+    },
+    update: (input) => {
+      const sessionID = requireSessionID("update", input)
+      const body = pick(bodyFrom(input), UPDATE_KEYS)
+      return call("update", "update", { sessionID, ...body }, ["PATCH", sessionPath(sessionID), body])
+    },
+    // v1's summarize is v2's compact. It uses the session's own model.
+    summarize: (input) => {
+      const sessionID = requireSessionID("summarize", input)
+      return call("summarize", "compact", { sessionID }, ["POST", sessionPath(sessionID, "/compact"), {}])
+    },
+    delete: (input) => {
+      const sessionID = requireSessionID("delete", input)
+      return call("delete", "remove", { sessionID }, ["DELETE", sessionPath(sessionID)])
+    },
+    abort: (input) => {
+      const sessionID = requireSessionID("abort", input)
+      return call("abort", "interrupt", { sessionID }, ["POST", sessionPath(sessionID, "/interrupt")])
     },
   }
+  if (options.statuses && typeof ctx?.session?.list === "function") {
+    session.children = async (input) => ({
+      data: unwrap(await ctx.session.list({ parentID: requireSessionID("children", input) })),
+    })
+    session.status = async () => ({ data: options.statuses() })
+  }
+  return { session }
 }
 
 // ---------------------------------------------------------------------------
@@ -354,27 +424,6 @@ function registerQuietly(register) {
   }
 }
 
-// v2 events are flat {type, ...}; the v1 handler expects
-// {directory, event: {type, properties}} and already probes
-// properties.X ?? data.X. message.updated carries the message under `info`.
-function v1EventPayload(directory, event) {
-  if (!event || typeof event.type !== "string") return undefined
-  const properties = {}
-  for (const [key, value] of Object.entries(event)) {
-    if (key === "type") continue
-    properties[key] = value
-  }
-  if (event.type === "message.updated" && properties.info && typeof properties.info === "object") {
-    if (typeof properties.messageID !== "string" && typeof properties.info.id === "string") {
-      properties.messageID = properties.info.id
-    }
-    if (typeof properties.sessionID !== "string" && typeof properties.info.sessionID === "string") {
-      properties.sessionID = properties.info.sessionID
-    }
-  }
-  return { directory, event: { type: event.type, properties } }
-}
-
 function promptHookText(input) {
   const prompt = input?.prompt
   if (prompt && typeof prompt === "object" && typeof prompt.text === "string") return prompt.text
@@ -386,36 +435,15 @@ function promptHookText(input) {
   return texts.length > 0 ? texts.join("\n") : undefined
 }
 
-// Introduce an agent definition through an AgentDraft. The shipped typings
-// expose only list/get/update/remove (no add), and whether update-on-missing
-// creates is binary-version-dependent — so try the richest path first and
-// degrade quietly.
+// `update` creates a missing agent (seen on 2.2.5). As on v1, an agent the user
+// already defined under the same name is left alone; returns false for that.
 function registerAgentDefinition(draft, name, definition) {
-  const def = definition && typeof definition === "object" ? definition : {}
-  try {
-    if (typeof draft?.add === "function") {
-      draft.add({ ...def, name })
-      return
-    }
-  } catch {}
-  try {
-    const existing = typeof draft?.get === "function" ? draft.get(name) : undefined
-    if (existing && typeof draft?.update === "function") {
-      draft.update(name, (agent) => {
-        if (agent && typeof agent === "object") Object.assign(agent, def)
-      })
-      return
-    }
-  } catch {}
-  try {
-    // Some drafts create-on-update when the id is absent; if the callback is
-    // never invoked this is a silent no-op.
-    if (typeof draft?.update === "function") {
-      draft.update(name, (agent) => {
-        if (agent && typeof agent === "object") Object.assign(agent, def)
-      })
-    }
-  } catch {}
+  if (typeof draft?.update !== "function") return true
+  if (typeof draft.get === "function" && draft.get(name)) return false
+  draft.update(name, (agent) => {
+    if (agent && typeof agent === "object") applyV1AgentDefinition(agent, definition ?? {})
+  })
+  return true
 }
 
 // ---------------------------------------------------------------------------
@@ -453,7 +481,47 @@ export function createV2Setup({ GoalPlugin, commandName = "goal", commandTextBri
         ? pluginOptions.commandName.trim()
         : commandName
 
-    const client = createV2ServiceClient(ctx)
+    const translator = createEventTranslator()
+    // v1 refuses an audit when the user already owns the verifier's name, since
+    // that agent's permissions are unknown. v2 only shows its agents later, in
+    // the agent transform, so the refusal happens at prompt time.
+    const foreignVerifiers = new Set()
+    const verifierDefinitions = new Map()
+    const assertAgentUsable = async (name) => {
+      const definition = verifierDefinitions.get(name)
+      if (!definition) return
+      const refuse = (why) => {
+        throw new Error(
+          `completionAudit cannot safely use ${why} agent ${JSON.stringify(name)}; choose an unused verifierAgentName`,
+        )
+      }
+      if (foreignVerifiers.has(name)) refuse("existing")
+      // 2.x adds the config's own rules to every agent after the plugins load,
+      // so `permission: "allow"` ends up behind the verifier's deny rules and
+      // wins. Register the rules again, now last, and check what the host holds.
+      const current = async () => {
+        const listed = await ctx.agent.list()
+        return (Array.isArray(listed) ? listed : (listed?.data ?? [])).find((agent) => (agent?.id ?? agent?.name) === name)
+      }
+      let agent = await current()
+      if (agent && agent.system !== definition.prompt) refuse("existing")
+      if (!isLimitedToDefinition(agent, definition)) {
+        await ctx.agent.transform((draft) => {
+          draft.update(name, (entry) => applyV1AgentDefinition(entry, definition))
+        })
+        agent = await current()
+      }
+      if (!isLimitedToDefinition(agent, definition)) refuse("unrestricted")
+    }
+    // Session id -> the messages its last compaction took out of the context.
+    const compactedMessages = new Map()
+    const client = createV2ServiceClient(ctx, {
+      directory,
+      compactedMessages,
+      statuses: translator.statuses,
+      assertAgentUsable,
+    })
+    const sessionDirectories = new Map()
     const hooks = await GoalPlugin({ client, directory }, pluginOptions)
     const pending = []
 
@@ -472,6 +540,10 @@ export function createV2Setup({ GoalPlugin, commandName = "goal", commandTextBri
                   name,
                   description: typeof definition.description === "string" ? definition.description : "",
                   input: toolInputSchema(definition.args),
+                  // Without this, 2.x only offers a plugin's tools inside its
+                  // `execute` (Code Mode) tool, and the goal prompts call them
+                  // by name.
+                  options: { codemode: false },
                   execute: async (args, toolCtx) =>
                     toolResultToV2(
                       await definition.execute(args, {
@@ -553,7 +625,7 @@ export function createV2Setup({ GoalPlugin, commandName = "goal", commandTextBri
               },
               {
                 title: "",
-                output: typeof result?.content === "string" ? result.content : "",
+                output: toolContentText(result?.content),
                 metadata: result?.metadata && typeof result.metadata === "object" ? result.metadata : undefined,
               },
             )
@@ -573,38 +645,45 @@ export function createV2Setup({ GoalPlugin, commandName = "goal", commandTextBri
           ctx.session.hook("prompt", async (input) => {
             const sessionID = input?.sessionID
             if (!sessionID) return
-            const messageID = input?.messageID
-            const parts = Array.isArray(input?.prompt?.parts) ? input.prompt.parts : []
+            sessionDirectories.set(sessionID, directory)
+            const messageID = input.messageID
             const prefix = `/${effectiveCommandName}`
-            if (bridgeEnabled && commandHook && chatMessageHook) {
-              const text = promptHookText(input)
-              if (typeof text === "string" && (text === prefix || text.startsWith(`${prefix} `))) {
-                // v2 has no pre-execution command interception. Run the v1
-                // /goal handler for its STATE side effects (pause/resume/
-                // stop/clear/set + ledger + persistence), then correlate the
-                // turn through chat.message exactly as v1's host flow did.
-                // The framed reply text cannot be injected into the real
-                // user message — accepted degradation under v2.
-                const commandOutput = { parts: [] }
-                try {
-                  await commandHook(
-                    { command: effectiveCommandName, sessionID, arguments: text.slice(prefix.length).trim() },
-                    commandOutput,
-                  )
-                } catch {}
-                await chatMessageHook(
-                  { sessionID, messageID },
-                  { message: { id: messageID, role: "user", sessionID }, parts: commandOutput.parts },
-                )
-                return
+            const promptText = promptHookText(input)
+            if (
+              bridgeEnabled &&
+              commandHook &&
+              typeof promptText === "string" &&
+              input.prompt &&
+              (promptText === prefix || (promptText.startsWith(prefix) && /^\s/.test(promptText.slice(prefix.length))))
+            ) {
+              // v2 has no hook that runs before a command, so run the v1
+              // command handler here and send its framed text to the model in
+              // place of the raw `/goal ...` text. The host stores both the
+              // rewritten text and the metadata on the user message.
+              const commandOutput = { parts: [] }
+              await commandHook(
+                { command: effectiveCommandName, sessionID, arguments: promptText.slice(prefix.length).trim() },
+                commandOutput,
+              )
+              const framed = commandOutput.parts.find((part) => part?.type === "text" && typeof part.text === "string")
+              if (framed) {
+                input.prompt.text = framed.text
+                if (framed.metadata) input.metadata = { ...input.metadata, ...framed.metadata }
               }
             }
-            if (chatMessageHook) {
-              await chatMessageHook(
-                { sessionID, messageID },
-                { message: { id: messageID, role: "user", sessionID }, parts },
-              )
-            }
+            if (!chatMessageHook) return
+            const part = v1UserTextPart({
+              sessionID,
+              messageID,
+              text: promptHookText(input),
+              metadata: input.metadata,
+            })
+            await chatMessageHook(
+              { sessionID, messageID },
+              { message: { id: messageID, role: "user", sessionID }, parts: [part] },
+            )
+            // The v1 hook may reframe a command's text in place.
+            if (input.prompt && part.text !== promptHookText(input)) input.prompt.text = part.text
           }),
         ),
       )
@@ -614,12 +693,19 @@ export function createV2Setup({ GoalPlugin, commandName = "goal", commandTextBri
       const handler = hooks["experimental.session.compacting"]
       pending.push(
         registerQuietly(() =>
-          ctx.session.hook("compaction", (input) =>
-            handler(
-              { sessionID: input?.sessionID ?? input?.session?.id },
-              { context: [] },
-            ),
-          ),
+          // v2 has no context list for this hook; the summarizer reads `system`.
+          ctx.session.hook("compaction", async (input) => {
+            const output = { context: [] }
+            const sessionID = input?.sessionID ?? input?.session?.id
+            if (sessionID && typeof ctx.session.context === "function") {
+              const listed = await Promise.resolve(ctx.session.context({ sessionID })).catch(() => undefined)
+              const messages = Array.isArray(listed) ? listed : listed?.data
+              if (Array.isArray(messages)) compactedMessages.set(sessionID, messages.slice(-MAX_COMPACTED_MESSAGES))
+            }
+            await handler({ sessionID }, output)
+            if (!Array.isArray(input?.system)) return
+            for (const block of output.context) input.system.push({ type: "text", text: block })
+          }),
         ),
       )
     }
@@ -632,6 +718,9 @@ export function createV2Setup({ GoalPlugin, commandName = "goal", commandTextBri
       pending.push(
         registerQuietly(() =>
           ctx.session.hook("context", async (input) => {
+            if (input?.sessionID && typeof hooks["chat.params"] === "function") {
+              await hooks["chat.params"]({ sessionID: input.sessionID, agent: input.agent, model: input.model })
+            }
             const system = Array.isArray(input?.system) ? input.system : null
             if (!system) return
             const before = [...system]
@@ -651,7 +740,11 @@ export function createV2Setup({ GoalPlugin, commandName = "goal", commandTextBri
             const unchanged =
               after.length === before.length && after.every((block, index) => block === before[index])
             if (unchanged) return
-            system.splice(0, system.length, ...after)
+            system.splice(
+              0,
+              system.length,
+              ...after.map((block) => (typeof block === "string" ? { type: "text", text: block } : block)),
+            )
           }),
         ),
       )
@@ -668,11 +761,17 @@ export function createV2Setup({ GoalPlugin, commandName = "goal", commandTextBri
       } catch {}
       const agentDefs = syntheticConfig.agent
       if (agentDefs && typeof agentDefs === "object" && Object.keys(agentDefs).length > 0) {
+        for (const [name, definition] of Object.entries(agentDefs)) {
+          if (definition?.mode === "subagent") verifierDefinitions.set(name, definition)
+        }
         pending.push(
           registerQuietly(() =>
             ctx.agent.transform((draft) => {
               for (const [name, definition] of Object.entries(agentDefs)) {
-                registerAgentDefinition(draft, name, definition)
+                const registered = registerAgentDefinition(draft, name, definition)
+                if (definition?.mode !== "subagent") continue
+                if (registered) foreignVerifiers.delete(name)
+                else foreignVerifiers.add(name)
               }
             }),
           ),
@@ -680,20 +779,107 @@ export function createV2Setup({ GoalPlugin, commandName = "goal", commandTextBri
       }
     }
 
+    // --- /goal in the command list. The prompt hook above does the work. ---
+    const commandDescription = "Set, inspect or control the session goal"
+    const registerCommand =
+      bridgeEnabled &&
+      commandHook &&
+      typeof ctx?.command?.transform === "function" &&
+      typeof ctx?.session?.prompt === "function"
+        ? () =>
+            registerQuietly(() =>
+              ctx.command.transform((editor) => {
+                editor.add({
+                  name: effectiveCommandName,
+                  description: commandDescription,
+                  execute: async ({ sessionID, prompt, delivery }) => {
+                    await ctx.session.prompt({
+                      ...prompt,
+                      sessionID,
+                      text: `/${effectiveCommandName} ${prompt?.text ?? ""}`.trim(),
+                      ...(delivery ? { delivery } : {}),
+                    })
+                  },
+                })
+              }),
+            )
+        : null
+    if (registerCommand) pending.push(registerCommand())
+    // v1 needs a `command.goal` entry in the config. 2.x loads the config's
+    // commands after the plugins, and that entry sends its arguments as plain
+    // text, so nothing would mark them as a goal. Once the host reports its
+    // plugins loaded, take the name back; the last registration wins.
+    const reclaimCommand = async () => {
+      if (!registerCommand || typeof ctx.command.list !== "function") return
+      try {
+        const listed = await ctx.command.list()
+        const commands = Array.isArray(listed) ? listed : (listed?.data ?? [])
+        const current = commands.find((command) => command?.name === effectiveCommandName)
+        if (current?.description !== commandDescription) await registerCommand()
+      } catch {}
+    }
+
+    // A v2 server runs one plugin instance per directory but sends every
+    // instance the events of all of them. Run events carry no location, so
+    // remember each session's directory.
+    const ownsSession = async (event) => {
+      const sessionID = event?.data?.sessionID
+      if (typeof sessionID !== "string") {
+        const located = event?.location?.directory
+        return typeof located !== "string" || located === directory
+      }
+      const located = event.data.location?.directory ?? event.location?.directory
+      if (typeof located === "string") sessionDirectories.set(sessionID, located)
+      if (!sessionDirectories.has(sessionID) && typeof ctx?.session?.get === "function") {
+        try {
+          const found = (await ctx.session.get({ sessionID }))?.location?.directory
+          if (typeof found === "string") sessionDirectories.set(sessionID, found)
+        } catch {
+          return false
+        }
+      }
+      const owner = sessionDirectories.get(sessionID)
+      if (event.type === "session.deleted") {
+        sessionDirectories.delete(sessionID)
+        compactedMessages.delete(sessionID)
+      }
+      return owner === undefined || owner === directory
+    }
+
     // --- event stream (fire-and-forget, aborted on dispose) ---
     let eventsAbort
     if (typeof hooks?.event === "function" && typeof ctx?.event?.subscribe === "function") {
       eventsAbort = new AbortController()
-      const dispatch = hooks.event
+      const deliverNow = async (event) => {
+        try {
+          await hooks.event({ directory, event })
+        } catch {}
+      }
+      // The handler ignores an idle that arrives while its previous idle pass
+      // for that session is still finishing, and nothing would repeat it. A
+      // fast turn can end inside that window, so idles wait for each other.
+      const idlePasses = new Map()
+      const deliver = (event) => {
+        if (event.type !== "session.idle") return deliverNow(event)
+        const { sessionID } = event.properties
+        const pass = (idlePasses.get(sessionID) ?? Promise.resolve()).then(() => deliverNow(event))
+        idlePasses.set(sessionID, pass)
+        return pass.finally(() => {
+          if (idlePasses.get(sessionID) === pass) idlePasses.delete(sessionID)
+        })
+      }
       const signal = eventsAbort.signal
       ;(async () => {
         try {
           for await (const event of ctx.event.subscribe({ signal })) {
-            const payload = v1EventPayload(directory, event)
-            if (!payload) continue
-            try {
-              await dispatch(payload)
-            } catch {}
+            if (!(await ownsSession(event))) continue
+            if (event?.type === "plugin.updated") void reclaimCommand()
+            const events = translator.translate(event)
+            // Like the v1 host, do not wait for the handler: an idle pass can
+            // sit in a cooldown that a later event has to cancel.
+            void (async () => {
+              for (const translated of events) await deliver(translated)
+            })()
           }
         } catch {}
       })()
@@ -726,7 +912,6 @@ export const v2AdapterInternals = Object.freeze({
   translatePromptBody,
   toolInputSchema,
   toolResultToV2,
-  v1EventPayload,
   promptHookText,
   registerAgentDefinition,
 })
