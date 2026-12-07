@@ -204,79 +204,73 @@ and neither is part of `release:check`, because that binary is not a dev depende
 
 ## OpenCode 2
 
-**Status: supported as of v1.1.0, with the documented caveats below.**
+**Status: supported. One package serves both lines, and it was run live on
+OpenCode 2.2.5 and 2.4.5.** Support was first claimed in v1.1.0, but with v1.5.3 on
+those two builds a goal was set and then never continued
+([#8](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/issues/8)).
+Use a later release.
 
 Both host generations load the same bundled module through the same package
-exports (`.` and `./server` — both hosts resolve `./server`). The default
-export carries two entrypoints beside the wire `id`: OpenCode 1.x calls
-`server(input, options)`, exactly as in every earlier release, and OpenCode
-2.x calls `setup(context)`, which rebuilds the same plugin — the goal tools,
-the event-driven continuation engine, persistence and leases, and the sidebar
-status — on the v2 host API and returns the dispose finalizer the v2 host
-awaits at shutdown. The hosts self-select by which method they call, so there
-is no separate v2 package, no separate v2 config format, and no change to an
-`opencode.json`/`tui.json` entry when a project moves between host
-generations.
+exports. The default export carries two entrypoints beside the wire `id`:
+OpenCode 1.x calls `server(input, options)` and OpenCode 2.x calls
+`setup(context)`, which runs the same plugin on the v2 host API: the goal tools,
+the continuation engine, persistence and leases, and the sidebar status. The
+sidebar module does the same with `tui` (1.x) and `setup` (2.x). There is no
+separate v2 package, and an `opencode.json`/`tui.json` entry does not change when
+a project moves between host generations. How to install it there is in
+[install.md](install.md#opencode-2).
 
 `engines.opencode` is `>=1.17.15 <3`. OpenCode 1.x enforces the field and
 refuses to load the plugin outside the range; OpenCode 2 ignores it (verified
-against 2.0.14), so the widened bound gates 1.x loads and documents the
-supported span rather than restricting 2.x. There is still no
-`peerDependencies` entry: the host supplies the plugin API, so a peer range
-would only add an install-time warning about something OpenCode already
-controls.
+against 2.0.14). There is no `peerDependencies` entry: the host supplies the
+plugin API, so a peer range would only add an install-time warning about
+something OpenCode already controls.
 
-### What OpenCode 2 does not provide (each gap fails soft)
+### What is different on OpenCode 2
 
-v2 has no equivalent for a handful of host surfaces the plugin uses. Every
-affected call site is individually guarded, so each gap degrades that one
-surface and nothing else — none of them fails the plugin or interrupts a
-running goal:
+None of these fails the plugin or interrupts a running goal.
 
-1. **No `command.execute.before` equivalent — no pre-execution command
-   interception, and no noReply-style echo suppression.** A typed `/goal …`
-   message still reaches the plugin as prompt text: the v2 adapter re-runs the
-   v1 command handler inside the prompt hook for its STATE side effects —
-   set, pause, resume, stop, clear, plus the ledger and persistence writes —
-   and then correlates the turn as plugin-owned, so goal semantics survive.
-   What v2 cannot do is replace the turn's parts with the framed
-   plugin-generated reply, so the model sees the raw command text and the v1
-   suppression of the assistant echo does not exist; the deterministic,
-   model-independent reply a v1 `/goal status` produces has no v2 equivalent.
-   The `goal_*` agent tools remain the surface whose result reaches the model
-   verbatim, and every state change they cover — set, pause, resume, stop,
-   clear, status, history — has an exact tool equivalent that registers and
-   executes normally. The text bridge is on by default and can be disabled
-   with the v2-side `v2CommandTextBridge` plugin option.
-2. **No TUI toast or `app.log` routes.** v2 exposes neither
-   `client.tui.showToast` nor `client.app.log`, so the lifecycle and audit
-   advisories that route through them fail soft (the dispatch is advisory and
-   swallows the failure) and notices still reach the user through the session
-   title and tool results.
-3. **No `session.todo`, `session.children`, `session.status`, or
-   `config.providers` routes.** Each consumer is fail-soft by the plugin's own
-   design: the `<existing_todos>` offer is skipped,
-   `noContinueWhileChildrenActive` fails open (continuation proceeds when the
-   host cannot report children), and the auto-detected context window (display only)
-   stays unknown unless `contextWindowTokens` is configured explicitly.
-   Forced compaction (`compactAtTokens`) does not need the catalog: it
-   compares the latest message's context size with its own threshold and
-   asks the host to compact through `session.summarize`. It exists because
-   OpenCode never auto-compacts a model that reports `limit.context: 0`. A
-   host with no `session.summarize` skips it (logged once) and the goal
-   carries on. A non-goal session on such a model gets nothing from it and
-   needs `limit.context` plus `limit.input` in the OpenCode config.
+1. **`/goal` goes through the prompt hook.** v2 has no `command.execute.before`.
+   The plugin registers `/goal` as a command, runs the v1 command handler when the
+   prompt arrives, and sends the model the same framed text it gets on v1. That
+   text is visible in the transcript. OpenCode 2 has its own built-in `/goal`;
+   the plugin's command replaces it. The `v2CommandTextBridge: false` plugin
+   option turns the handling off.
+2. **No Todo mirror.** `todowrite` is off by default on v2, and with it on, the
+   Todo section draws the list the model sent, not the rows a plugin put in its
+   place. The mirror is always off there and the Goal panel lists the plan.
+3. **No toasts or `app.log`.** v2 has neither `client.tui.showToast` nor
+   `client.app.log`. Notices reach you through the session title, the panel and
+   the tool results.
+4. **No `session.todo`, `session.deleteMessage` or `config.providers`.** The
+   `<existing_todos>` offer is skipped, and the context window (display only)
+   stays unknown unless you set `contextWindowTokens`. Forced compaction
+   (`compactAtTokens`) does not need it: it compares the context size with its
+   own threshold and asks the host to compact.
+5. **Titles.** A new v2 session has no title, so `/goal clear` puts back the
+   placeholder that v2 reads as "untitled", and the host can name the session
+   again.
 
-Beyond these, the standing rule for any host applies: the experimental hooks
-(`experimental.chat.system.transform`, `experimental.session.compacting`,
-`experimental.compaction.autocontinue`) are best-effort registrations that a
-host may simply never call. The claim behind "supported" rests on verified
-runs against a real OpenCode 2 build, not a mock — the dual-entry shape and
-the v2 host API it registers through were probed live against OpenCode 2.0.14
-during the 1.1.0 cycle, and the runs are recorded in the
-[CHANGELOG](../CHANGELOG.md). **Re-test against the exact OpenCode build and
-provider stack you plan to use for unattended work.** Nothing in this
-repository can do that for you.
+The experimental hooks (`experimental.chat.system.transform`,
+`experimental.session.compacting`, `experimental.compaction.autocontinue`) are
+best-effort on any host.
+
+### What was checked on OpenCode 2
+
+`bun run smoke:v2-host` boots a real `opencode` 2.x server in an isolated home
+with a mock model and checks: a goal set by prompt and by command, pause, tool
+turns, host and forced compaction, an interrupt, a provider error, two
+directories on one server, an old `command.goal` entry, a model writing its own
+todos, and the completion audit. It passes on 2.2.5 and 2.4.5. The sidebar panel
+was checked by hand in the real TUI on both.
+
+Not checked: a real model on 2.x, other 2.x builds, and the adapter's HTTP
+fallback for audits, compaction and interrupts. The plugin uses the host's
+in-process methods first. The fallback was run live only for reading a session,
+writing the title and sending prompts.
+
+**Re-test against the exact OpenCode build and provider stack you plan to use for
+unattended work.** Nothing in this repository can do that for you.
 
 ### What already exists in this direction
 
@@ -290,14 +284,15 @@ repository can do that for you.
 
 ### Configuration
 
-This package ships **both plugin halves**, and a full install is therefore
-**two entries in two different files**. `package.json` exports three paths: the
+This package ships **both plugin halves**, and on OpenCode 1 a full install is
+therefore **two entries in two different files** (OpenCode 2 needs only the one in
+`opencode.json`). `package.json` exports three paths: the
 root and `opencode-goal-pro-max-complete-plugin/server` (the server half —
 commands, tools, hooks, and the title and metadata writes) and
 `opencode-goal-pro-max-complete-plugin/tui` (the sidebar panel).
 
-`opencode.json`'s `plugin` array only ever produces *server* plugins; OpenCode
-reads *TUI* plugins from a separate `tui.json`/`tui.jsonc`, whose location
+On OpenCode 1, `opencode.json`'s `plugin` array only ever produces *server*
+plugins; OpenCode reads *TUI* plugins from a separate `tui.json`/`tui.jsonc`, whose location
 differs between OpenCode lines, and the two formats must not be mixed. Register
 the package in **both** files to get the panel. The server half works alone —
 you get the [status line](reference.md#status-line), which reaches every client

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: goals run on OpenCode 2 ([#8](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/issues/8)).** On OpenCode 2.2.5 and 2.4.5 a goal was set and then nothing happened: no turn was counted, it never continued and never completed. Goals now continue, pause, survive compaction, interrupts and provider errors, and complete with evidence, audit included.
+- **New: the Goal panel in the OpenCode 2 sidebar.** OpenCode 2 used to report "1 plugin failed" for it. It needs no `tui.json` entry there.
+- **New: install with `opencode plugin add opencode-goal-pro-max-complete-plugin` on OpenCode 2.** The installer works there too. `install` and `uninstall` now also clean this plugin's entries out of OpenCode 2's `cli.json`.
+- **On OpenCode 2 there is no Todo mirror,** because the host can't show it. The panel lists the plan instead. No `command.goal` config entry is needed, and the plugin's `/goal` replaces OpenCode 2's own.
+- **OpenCode 1 users change nothing.** Same package name, same config, same behaviour.
+- **Added: `bun run smoke:v1-host` and `bun run smoke:v2-host`,** which run goals on a real OpenCode server with a mock model. Checked on 1.19.6, 2.2.5 and 2.4.5.
+- **Known issue:** on OpenCode 1.19.6 a goal can stall when the model answers with no delay at all ([#9](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/issues/9)). It is the same in v1.5.3.
+
 ## 1.5.3 - 2026-11-08
 
 Docs and release tooling only; the shipped `src/` and `dist/` are unchanged.

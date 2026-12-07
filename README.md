@@ -10,6 +10,7 @@ npx -y opencode-goal-pro-max-complete-plugin install
 
 - Writes the server entry into `opencode.json`: the `/goal` command, the agent tools, the hooks, the sidebar payload.
 - Writes the TUI entry into `tui.json`, pointed at a local copy of the package, so the sidebar panel loads and not just the status line.
+- The same command works on OpenCode 1 and OpenCode 2. On OpenCode 2 you can use `opencode plugin add opencode-goal-pro-max-complete-plugin` instead; pick one of the two ([details](docs/install.md#opencode-2)).
 - Installs the shipped skill (below) into your global OpenCode skill directory. Restart OpenCode when it finishes.
 
 From GitHub instead of npm: `npx -y github:sblattj/opencode-goal-pro-max-complete-plugin install`.
@@ -32,7 +33,7 @@ While a goal runs, its state rides the session title on every client, and the TU
 
 Objective label, sequence position, turns used, elapsed time against the clock, token spend against the budget, and verified actions of the total. Every command, flag, tool, option and default is in [docs/reference.md](docs/reference.md).
 
-The sidebar's Todo section is drawn from the same plan: while a plan exists, every `todowrite` is redrawn from the plan's actions, with any items of the model's own kept below them. `mirrorTodos: "off"` restores the host's stock behaviour.
+On OpenCode 1 the sidebar's Todo section is drawn from the same plan: while a plan exists, every `todowrite` is redrawn from the plan's actions, with any items of the model's own kept below them. `mirrorTodos: "off"` restores the host's stock behaviour. On OpenCode 2 there is no Todo mirror; the Goal panel lists the plan itself.
 
 ## Why the name
 

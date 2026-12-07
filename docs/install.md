@@ -34,6 +34,33 @@ Then **restart opencode**. The installer never calls a model and makes no
 network call of its own — `npx` fetches the package, and after that everything
 is local file copying.
 
+### OpenCode 2
+
+The installer above works unchanged on OpenCode 2. It writes the same entries,
+OpenCode 2 reads them, and both the goal loop and the sidebar panel load.
+
+OpenCode 2 can also install the plugin by itself:
+
+```sh
+opencode plugin add opencode-goal-pro-max-complete-plugin
+```
+
+That writes one entry to `plugins` in `opencode.json`. Nothing else is needed:
+
+* **No `tui.json` entry.** OpenCode 2 loads the sidebar panel from the same entry.
+* **No `command.goal` entry.** The plugin registers `/goal` itself. OpenCode 2 has
+  a `/goal` of its own, and the plugin's command replaces it. An old
+  `command.goal` entry does no harm.
+* **No skill.** Only the installer copies the shipped skill. Add it with
+  `npx -y opencode-goal-pro-max-complete-plugin install --skill-only`.
+
+Use one way or the other, not both: having both entries at once is not tested.
+
+The first time OpenCode 2 starts, it copies the plugin entries of `tui.json` into
+its own `cli.json` and reads that file from then on. The installer never adds
+anything to `cli.json`, but `install` removes stale entries for this plugin there
+and `uninstall` removes its own.
+
 ### What it does
 
 1. Copies the plugin (`dist/`, `package.json`, the type declarations, the
@@ -177,6 +204,7 @@ checkout of this repository works. Three rules:
 
 ### `opencode plugin … --global`
 
+This is OpenCode 1 only; OpenCode 2 has [`opencode plugin add`](#opencode-2).
 For the **server half only**, OpenCode's own CLI can write the entry:
 
 ```sh
@@ -215,7 +243,8 @@ older panel reading a newer payload quietly drops stats.
 npx -y opencode-goal-pro-max-complete-plugin uninstall
 ```
 
-Removes the two config entries (snapshotting each file first), the skill it
+Removes the config entries, the one OpenCode 2 copied into `cli.json` included
+(snapshotting each file first), the skill it
 installed, and the plugin copy. Anything it did not write is left alone, and it
 says so when it leaves something behind.
 
@@ -230,12 +259,16 @@ for config, skills and TUI config alike, and the installer follows it.
 ## Troubleshooting
 
 **The `/goal` command and the `goal_*` tools work, but there is no sidebar
-panel.** The TUI half is not registered. Check `tui.json` — not `opencode.json`
+panel.** On OpenCode 1 the TUI half is not registered. Check `tui.json` — not `opencode.json`
 — and check that the path in it contains no `:` or `#`:
 
 ```sh
 npx -y opencode-goal-pro-max-complete-plugin status
 ```
+
+**OpenCode 2 says "1 plugin failed", or a goal is set but never continues.** The
+installed copy is probably v1.5.3 or older; v1.5.3 does not work on OpenCode 2. Upgrade it
+(see [Upgrading](#upgrading)) and restart OpenCode.
 
 **Nothing loaded at all.** Config problems are logged, not fatal. Dump the
 resolved config to a file (never a pipe — the output is large and a truncated

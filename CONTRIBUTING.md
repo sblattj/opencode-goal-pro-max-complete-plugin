@@ -44,7 +44,7 @@ This plugin depends on OpenCode plugin hooks, including experimental hooks. When
 
 1. Check the current OpenCode plugin and command documentation.
 2. Run `bun run smoke`, `bun run smoke:packed-host`, `bun run smoke:packed-tools`, and `bun run type:check` to verify the source and installed-tarball contracts.
-3. Test against a real OpenCode install when possible.
+3. Test against a real OpenCode install. `bun run smoke:v1-host` needs `opencode` 1.x first on `PATH` and `bun run smoke:v2-host` needs 2.x; both need a fresh `bun run bundle`, use a mock model, and run in a scratch home, so they don't touch your own OpenCode setup. `bun run smoke:v2-host prompt audit` runs only the named scenarios. They are not in `release:check`, because the binary is not a dev dependency.
 4. Update the compatibility snapshot in [`docs/reference.md`](docs/reference.md#compatibility), and the policy in [`docs/compatibility.md`](docs/compatibility.md), if the tested surface changes.
 
 `bun run smoke` verifies the package export path and `/goal` command hook without invoking a model. The packed-host and packed-tool checks install the npm artifact in isolated consumer projects and verify the public hooks and clean-install default tool contracts. `bun run type:check` compiles installed-package consumers with NodeNext and Bundler resolution. `bun run benchmark:behavior` covers deterministic autonomy and token-efficiency scenarios, and `bun run benchmark:todo-mirror` measures the Todo mirror against a `mirrorTodos: "off"` control. None replaces a real OpenCode smoke test after hook, SDK, or command behavior changes.

@@ -10,7 +10,9 @@ A full install is **two entries in two different files**. `opencode.json`'s `plu
 
 Always write the spec in the **named form** `<package>@<source>`. A bare `github:owner/repo` or a bare tarball URL is accepted by the config and then silently never loads: OpenCode looks the installed package up by the name `npm-package-arg` parses out of the spec, a bare git or tarball spec has none, and the host falls back to the whole spec string as a directory name and throws *after* the files are on disk, with nothing logged.
 
-> **`v1.3.0` is the git tag; nothing is on npm.** `v1.3.0` is the current release, and it is what the specs below and the files in [`examples/`](../examples/) pin; `v1.0.0` was the first release cut under the name `opencode-goal-pro-max-complete-plugin`. The npm name is a different question: it is **unclaimed, not reserved** — `npm view opencode-goal-pro-max-complete-plugin` answers `E404`, and npm has no reservation mechanism short of publishing, so anyone could take the name before this project does. Do not trust a `<pkg>@npm` spec for this package: install from the git tag, from the local `file://` form below, or with the [installer](install.md), which uses the local form.
+> The specs below pin a git tag as an example; use the [latest release](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/releases). The package is on npm too, and the [installer](install.md) is the easiest way.
+>
+> This section is about OpenCode 1. On OpenCode 2 one entry loads both halves and no `command.goal` is needed: see [Install on OpenCode 2](install.md#opencode-2).
 
 ```jsonc
 // opencode.json — the server half: commands, tools, hooks, sidebar payload
@@ -453,7 +455,9 @@ That is the payload above rendered with the Todo mirror off: every action in the
 
 The `ctx` stat is **dropped entirely** when no context window is known, so a panel with three stats rather than four is a goal running without one, not a broken render. State drives the colour: blocked is an error, completed a success, paused a warning. An action is green only when it is `done` **and** the payload's `verified` flag says the server's CEV gate passed (a v2 payload has no such flag and falls back to `verdict === "pass"`) — a `done` action the plan's ledger does not substantiate is exactly the unsubstantiated completion that gate exists to catch. The panel hides itself when the session has no goal.
 
-A plugin module may export `server()` or `tui()`, never both — but one *package* may ship both, because OpenCode resolves each kind's entrypoint from `package.json` `exports`:
+**On OpenCode 2** the panel is the same, with two differences: it always lists the plan actions, because there is no Todo mirror there, and it loads from the plugin's one entry in `opencode.json`. It follows the goal live through set, pause, resume and clear.
+
+On OpenCode 1 a plugin module may export `server()` or `tui()`, never both — but one *package* may ship both, because OpenCode resolves each kind's entrypoint from `package.json` `exports`:
 
 | Export | File | Kind |
 |---|---|---|
@@ -465,6 +469,8 @@ A plugin module may export `server()` or `tui()`, never both — but one *packag
 ---
 
 ### Todo mirror
+
+OpenCode 1 only. On OpenCode 2 the mirror is always off, whatever `mirrorTodos` says: `todowrite` is off by default there, and the host draws the list the model sent, not the one a plugin puts in its place.
 
 While a goal has a plan, the session's native Todo list is a **projection of that plan** (option
 `mirrorTodos`, default `plan`). The plugin never calls `todowrite` itself: it rewrites the arguments
@@ -551,13 +557,13 @@ Objective-bearing commands preserve file attachments. OpenCode may expand those 
 | Surface | Status |
 |---|---|
 | Node.js | `engines.node` is `>=18`; CI runs the full suite on Node 18, 20, 22, and 24 |
-| OpenCode | `engines.opencode` is `>=1.17.15 <3`: both the 1.x and 2.x lines are supported as of v1.1.0, and the 2.x host carries documented caveats — see [`compatibility.md`](compatibility.md#opencode-2) |
+| OpenCode | `engines.opencode` is `>=1.17.15 <3`: one package for the 1.x and 2.x lines. With v1.5.3, goals do not continue on 2.2.5 and 2.4.5. The 2.x host carries documented caveats — see [`compatibility.md`](compatibility.md#opencode-2) |
 | Operating systems | Linux and macOS. Filesystem-sensitive lifecycle tests run on both. Windows is not supported |
 | Package entrypoints | Installed-tarball contracts verify all three export paths (`.`, `./server`, `./tui`), the plugin-manifest targets OpenCode reads from `exports`, consumer TypeScript resolution, the enumerated hook surface, and all 13 tools |
 | Provider/backend quirks | Strict-template backends require the goal block to merge into the primary `system` message; covered by regression tests. See [`providers.md`](providers.md) |
 | Runtime dependencies | `zod` only, bundled into `dist/` |
 
-Live-host verification is recorded per release rather than claimed in general: **four** provider/model combinations on OpenCode 1.17.15 for the v0.6.6–v0.9.0 lifecycle matrix ([`providers.md`](providers.md)), one live OpenCode **1.18.25** TUI run for the plan-mode hold and the status indicator in 0.9.0, OpenCode **1.18.29** for the sidebar, TUI-config and git-install findings in 0.10.0 and 0.10.1, and OpenCode **2.0.14** for the v2 adapter in 1.1.0 — the 1.18.x runs are recorded in [`CHANGELOG.md`](../CHANGELOG.md), not in [`providers.md`](providers.md), and the 2.0.14 evidence is summarized in [`compatibility.md`](compatibility.md#opencode-2). `/goal status` and auto-continue are graded on **state correctness** — verified directly against persisted state and file effects — not on terminal rendering, because OpenCode custom commands are prompts, not plugin-rendered TUI responses: after `command.execute.before` runs, the host sends its retained command-parts array through a normal model turn. The plugin mutates that array in place so the model receives the deterministic plugin-generated result rather than the raw `/goal` argument, but the model still produces the visible response and may paraphrase it. The 1.17.15 matrix and its session evidence are in [`providers.md`](providers.md); the 1.18.x runs are in the changelog entries for the releases that made them.
+Live-host verification is recorded per release rather than claimed in general: **four** provider/model combinations on OpenCode 1.17.15 for the v0.6.6–v0.9.0 lifecycle matrix ([`providers.md`](providers.md)), one live OpenCode **1.18.25** TUI run for the plan-mode hold and the status indicator in 0.9.0, OpenCode **1.18.29** for the sidebar, TUI-config and git-install findings in 0.10.0 and 0.10.1, and OpenCode **1.19.6**, **2.2.5** and **2.4.5** with a mock model for the OpenCode 2 fix and sidebar panel. The v2 adapter in 1.1.0 was probed against OpenCode 2.0.14, but goals did not continue on the 2.x builds tested later (2.2.5 and 2.4.5) until that fix — the 1.18.x runs are recorded in [`CHANGELOG.md`](../CHANGELOG.md), not in [`providers.md`](providers.md), and the 2.x evidence is summarized in [`compatibility.md`](compatibility.md#opencode-2). `/goal status` and auto-continue are graded on **state correctness** — verified directly against persisted state and file effects — not on terminal rendering, because OpenCode custom commands are prompts, not plugin-rendered TUI responses: after `command.execute.before` runs, the host sends its retained command-parts array through a normal model turn. The plugin mutates that array in place so the model receives the deterministic plugin-generated result rather than the raw `/goal` argument, but the model still produces the visible response and may paraphrase it. The 1.17.15 matrix and its session evidence are in [`providers.md`](providers.md); the 1.18.x runs are in the changelog entries for the releases that made them.
 
 **Re-test against the exact OpenCode build and provider stack you plan to use for unattended work.** Nothing in this repository can do that for you.
 
@@ -587,7 +593,7 @@ Do not paste `state.json`, its ledger, or verbose logs into a public issue witho
 ## Development
 
 ```sh
-bun run test                 # 786 unit tests
+bun run test                 # 800 unit tests
 bun run test:coverage        # tests with coverage
 bun run type:check           # compile installed-package consumers (NodeNext + Bundler)
 bun run test:mutation        # 147 critical mutants must all be killed
@@ -600,6 +606,8 @@ bun run smoke:packed-manifest # both plugin targets discovered from the packed e
 bun run smoke:git-install    # no install-time scripts; dist matches a fresh bundle
 bun run smoke:todo-mirror    # real host: the plan is redrawn over the model's own list
 bun run smoke:todo-safety    # real host: an empty todowrite never destroys rows
+bun run smoke:v1-host        # real OpenCode 1 host: a goal runs to completion
+bun run smoke:v2-host        # real OpenCode 2 host: 12 goal scenarios
 bun run verify               # installed hook surface
 bun run check                # syntax check + tests
 bun run pack:check           # package contents
@@ -608,7 +616,7 @@ bun run release:check        # the complete gate, in order (~3 min)
 
 Most of the commands above need a file this package's published tarball does not ship: a script under `scripts/` (only `cli.mjs`, `install.mjs`, and `verify.mjs` are published) or the `test/` directory (not published at all), so aside from `bun run verify` described above, this whole section is meant to run from a clone of the repository, never from an installed package.
 
-The two `smoke:todo-*` rungs and `smoke:multi-process` are the only ones that need the `opencode` binary on `PATH` and a freshly bundled `dist/` (`bun run bundle`); the installer copies `dist/`, so a stale bundle smokes the old code. All three are deliberately **not** in `release:check`, because the binary is not a dev dependency; the todo rungs' scratch roots are overridable with `SMOKE_TODO_MIRROR_DIR` and `SMOKE_TODO_SAFETY_DIR`. `smoke:multi-process` runs two real `opencode serve` processes on one project and checks three things. Goals in distinct sessions run at the same time. A session left idle by one process is taken over by the other. A session with a running goal stays with its owner.
+The two `smoke:todo-*` rungs, `smoke:v1-host`, `smoke:v2-host` and `smoke:multi-process` are among the ones that need the `opencode` binary on `PATH` and a freshly bundled `dist/` (`bun run bundle`); the installer copies `dist/`, so a stale bundle smokes the old code. They are deliberately **not** in `release:check`, because the binary is not a dev dependency; the todo rungs' scratch roots are overridable with `SMOKE_TODO_MIRROR_DIR` and `SMOKE_TODO_SAFETY_DIR`. `smoke:multi-process` runs two real `opencode serve` processes on one project and checks three things. Goals in distinct sessions run at the same time. A session left idle by one process is taken over by the other. A session with a running goal stays with its owner.
 
 Point OpenCode at your checkout for local testing with the package **directory**, not a file inside it. Keep test files outside OpenCode's auto-loaded plugin directory — it will try to load plugin-like files it finds there. See [`CONTRIBUTING.md`](../CONTRIBUTING.md) for the full contribution checklist, [`SECURITY.md`](../SECURITY.md) for vulnerability reporting, [`releasing.md`](releasing.md) for how a release is cut, and [`verification.md`](verification.md) for what each rung of the gate proves.
 
