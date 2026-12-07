@@ -259,7 +259,7 @@ for config, skills and TUI config alike, and the installer follows it.
 ## Troubleshooting
 
 **The `/goal` command and the `goal_*` tools work, but there is no sidebar
-panel.** On OpenCode 1 the TUI half is not registered. Check `tui.json` — not `opencode.json`
+panel.** On OpenCode 1 the TUI half is not registered. Check `tui.json`, not `opencode.json`
 — and check that the path in it contains no `:` or `#`:
 
 ```sh
