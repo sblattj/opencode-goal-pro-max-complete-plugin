@@ -362,6 +362,34 @@ test("uninstall restores the entry set and removes only what it owns", async () 
   }
 })
 
+test("OpenCode 2's cli.json is cleaned on install and uninstall, and never added to", async () => {
+  const f = await fixture("v2cli")
+  try {
+    const file = join(f.configDir, "cli.json")
+    const spec = specForDirectory(f.dataDir)
+    const other = { package: "some-other-plugin", options: { a: 1 } }
+    const write = (plugins) => writeFile(file, JSON.stringify({ theme: "x", plugins }, null, 2))
+    const read = async () => JSON.parse(await readFile(file, "utf8"))
+
+    await runInstall(f.options)
+    await assert.rejects(stat(file), "install must not create cli.json")
+
+    await write([`${PACKAGE_NAME}@1.0.0`, other])
+    await runInstall(f.options)
+    assert.deepEqual(await read(), { theme: "x", plugins: [other] }, "an older build's entry goes")
+    assert.equal((await runInstall(f.options)).alreadyInstalled, true)
+
+    for (const ours of [spec, { package: spec }]) {
+      await runInstall(f.options)
+      await write([other, ours])
+      await runUninstall(f.options)
+      assert.deepEqual(await read(), { theme: "x", plugins: [other] })
+    }
+  } finally {
+    await f.cleanup()
+  }
+})
+
 test("uninstall refuses to delete a data directory it did not create", async () => {
   const f = await fixture("nomarker")
   try {

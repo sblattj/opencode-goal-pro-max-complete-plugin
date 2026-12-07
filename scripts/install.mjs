@@ -69,6 +69,12 @@ export const TUI_SCHEMA = "https://opencode.ai/tui.json"
 export const SERVER_CONFIG_CANDIDATES = ["opencode.jsonc", "opencode.json", "config.json"]
 // paths.ts:44 (`fileInDirectory`) — `[tui.json, tui.jsonc]`.
 export const TUI_CONFIG_CANDIDATES = ["tui.json", "tui.jsonc"]
+/**
+ * OpenCode 2 copies `tui.json` into this file once, with the list under
+ * `plugins`. It is only ever cleaned, never added to: OpenCode 2 loads the
+ * sidebar from the server entry.
+ */
+export const V2_CLI_CONFIG = "cli.json"
 
 export const SKILL_NAME = "using-the-goal-plugin"
 // The singular spelling; both are scanned (skill/index.ts:24).
@@ -271,11 +277,11 @@ export function parseJsonc(text) {
 }
 
 /**
- * Locate the top-level `plugin` array in a JSONC document.
+ * Locate the top-level `plugin` array (or the one called `name`) in a JSONC document.
  * Returns `{ ok, rootStart, key, array }`, where `array` carries the `[`/`]`
  * offsets and one span per element, all valid against the ORIGINAL text.
  */
-export function locatePluginArray(text) {
+export function locatePluginArray(text, name = "plugin") {
   const blanked = blankTrailingCommas(blankJsoncComments(text))
   let i = skipWhitespace(blanked, 0)
   if (blanked[i] !== "{") return { ok: false, reason: "the top level is not a JSON object" }
@@ -302,8 +308,8 @@ export function locatePluginArray(text) {
     i = skipWhitespace(blanked, i + 1)
     const valueStart = i
     const valueEnd = skipValue(blanked, i)
-    if (key === "plugin") {
-      if (blanked[valueStart] !== "[") return { ok: false, reason: '"plugin" is not an array' }
+    if (key === name) {
+      if (blanked[valueStart] !== "[") return { ok: false, reason: `"${name}" is not an array` }
       return {
         ok: true,
         rootStart,
@@ -372,8 +378,8 @@ function indentOf(text, offset) {
  * `locatePluginArray().array.elements`) and append `add` when it is not already
  * a survivor. Every byte outside the edited spans — comments included — is kept.
  */
-export function editPluginArray(text, { remove = [], add = null } = {}) {
-  const located = locatePluginArray(text)
+export function editPluginArray(text, { remove = [], add = null, name = "plugin" } = {}) {
+  const located = locatePluginArray(text, name)
   if (!located.ok) throw new InstallError(`cannot edit this config: ${located.reason}`, { code: "unreadable-config" })
 
   if (!located.array) {
@@ -384,7 +390,7 @@ export function editPluginArray(text, { remove = [], add = null } = {}) {
     const rest = text.slice(insertAt)
     const hasKeys = /^\s*[}]/.test(rest) === false
     const bodyIndent = detectBodyIndent(text, located.rootStart)
-    const entry = `\n${bodyIndent}"plugin": [${JSON.stringify(add)}]${hasKeys ? "," : "\n"}`
+    const entry = `\n${bodyIndent}"${name}": [${JSON.stringify(add)}]${hasKeys ? "," : "\n"}`
     return text.slice(0, insertAt) + entry + rest
   }
 
@@ -473,10 +479,14 @@ function rawSpecMatches(raw, spec) {
 // Plugin specs
 // ---------------------------------------------------------------------------
 
-/** A `plugin` element is either a spec string or a `[spec, options]` tuple (config/plugin.ts:33). */
+/**
+ * A `plugin` element is either a spec string or a `[spec, options]` tuple
+ * (config/plugin.ts:33). OpenCode 2's `plugins` uses `{ package, options }`.
+ */
 export function specOf(entry) {
   if (typeof entry === "string") return entry
   if (Array.isArray(entry) && typeof entry[0] === "string") return entry[0]
+  if (typeof entry?.package === "string") return entry.package
   return null
 }
 
@@ -558,12 +568,13 @@ async function firstExisting(directory, candidates) {
 // ---------------------------------------------------------------------------
 
 async function readConfig(file) {
+  const key = path.basename(file) === V2_CLI_CONFIG ? "plugins" : "plugin"
   const buffer = await readFileOrNull(file)
-  if (buffer === null) return { file, exists: false, text: null, data: {}, entries: [] }
+  if (buffer === null) return { file, key, exists: false, text: null, data: {}, entries: [] }
   const text = buffer.toString("utf8")
   // A whitespace-only file has nothing to edit surgically; it is replaced by a
   // fresh document, exactly as a missing one would be.
-  if (text.trim() === "") return { file, exists: false, text, data: {}, entries: [] }
+  if (text.trim() === "") return { file, key, exists: false, text, data: {}, entries: [] }
   let data
   try {
     data = parseJsonc(text)
@@ -576,9 +587,9 @@ async function readConfig(file) {
   if (data === null || typeof data !== "object" || Array.isArray(data)) {
     throw new InstallError(`${file} does not contain a JSON object`, { code: "unreadable-config" })
   }
-  const list = Array.isArray(data.plugin) ? data.plugin : []
+  const list = Array.isArray(data[key]) ? data[key] : []
   const entries = list.map((entry, index) => ({ index, entry, spec: specOf(entry) }))
-  return { file, exists: true, text, data, entries }
+  return { file, key, exists: true, text, data, entries }
 }
 
 function utcStamp(now) {
@@ -708,7 +719,8 @@ async function resolveContext(options = {}) {
  * plugin with it.
  */
 export function rewritePluginArray(config, plan) {
-  const next = editPluginArray(config.text, { remove: plan.remove, add: plan.add })
+  const key = config.key ?? "plugin"
+  const next = editPluginArray(config.text, { remove: plan.remove, add: plan.add, name: key })
   if (next === config.text) return null
   const removeSet = new Set(plan.remove)
   const kept = config.entries.filter((entry) => !removeSet.has(entry.index)).map((entry) => entry.entry)
@@ -718,7 +730,7 @@ export function rewritePluginArray(config, plan) {
       code: "unreadable-config",
       hint:
         "This is a bug in this installer, not in your config, and your file is untouched. Please report it with " +
-        `the "plugin" array from ${config.file}. The manual two-file install in docs/install.md works meanwhile.`,
+        `the "${key}" array from ${config.file}. The manual two-file install in docs/install.md works meanwhile.`,
     })
   let parsed
   try {
@@ -726,7 +738,7 @@ export function rewritePluginArray(config, plan) {
   } catch (error) {
     throw refuse(`the result would not parse back: ${error.message}`)
   }
-  const got = Array.isArray(parsed.plugin) ? parsed.plugin : []
+  const got = Array.isArray(parsed[key]) ? parsed[key] : []
   if (JSON.stringify(got) !== JSON.stringify(expected)) {
     throw refuse(`the resulting entries are ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`)
   }
@@ -864,7 +876,7 @@ export async function runInstall(options = {}) {
       return list
     }
     const serverConfigs = await readCandidates(SERVER_CONFIG_CANDIDATES, serverConfigFile)
-    const tuiConfigs = await readCandidates(TUI_CONFIG_CANDIDATES, tuiConfigFile)
+    const tuiConfigs = await readCandidates([...TUI_CONFIG_CANDIDATES, V2_CLI_CONFIG], tuiConfigFile)
 
     // Everything that can refuse runs before anything is written: the unreadable
     // target config above, then every plugin-array rewrite, each one re-parsed
@@ -1001,7 +1013,7 @@ export async function runUninstall(options = {}) {
   const warnings = []
   const stamp = utcStamp(ctx.now)
 
-  for (const name of [...SERVER_CONFIG_CANDIDATES, ...TUI_CONFIG_CANDIDATES]) {
+  for (const name of [...SERVER_CONFIG_CANDIDATES, ...TUI_CONFIG_CANDIDATES, V2_CLI_CONFIG]) {
     const file = path.join(ctx.configDir, name)
     let config
     try {
