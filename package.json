@@ -60,6 +60,7 @@
     "smoke:todo-mirror": "bun scripts/smoke-todo-mirror.mjs",
     "smoke:forced-compaction": "bun scripts/smoke-forced-compaction.mjs",
     "smoke:todo-safety": "bun scripts/smoke-todo-safety.mjs",
+    "smoke:v1-host": "bun scripts/smoke-v1-host.mjs",
     "smoke:v2-host": "bun scripts/smoke-v2-host.mjs",
     "smoke:multi-process": "bun scripts/multi-process-contract.mjs",
     "benchmark:behavior": "bun scripts/behavior-benchmark.mjs",
