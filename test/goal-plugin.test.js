@@ -1576,6 +1576,24 @@ test("blocked reason rejects stale non-adjacent prose", () => {
   assert.equal(extractBlockedReason("Need credentials from the user.\n\n[goal:blocked]"), "")
 })
 
+test("marker checks keep their edge cases and stay fast on long whitespace", () => {
+  assert.equal(goalIsComplete("Done\n \n\t[Goal:Complete]"), true)
+  assert.equal(goalIsBlocked("Done [goal:blocked]"), false)
+  const evidence = (line) => extractCompletionEvidence(`${line}\n[goal:complete]`)
+  assert.equal(evidence("[ goal:evidence ]: - tests pass"), "tests pass")
+  assert.equal(evidence("goal:evidence ]tests pass"), "]tests pass")
+  assert.equal(evidence("goal:evidence ---"), "-")
+  assert.equal(evidence("goal:evidencetests pass"), "")
+
+  // The old patterns needed about a second for each of the first two and
+  // minutes for the third.
+  const started = performance.now()
+  assert.equal(goalIsComplete(`${"\n".repeat(50_000)}x`), false)
+  assert.equal(goalIsBlocked(`${"\n".repeat(50_000)}x`), false)
+  assert.equal(evidence(`goal:evidence${"\t".repeat(50_000)}x\ry`), "")
+  assert.ok(performance.now() - started < 500)
+})
+
 test("completion evidence is extracted only from an explicit [goal:evidence] line", () => {
   assert.equal(
     extractCompletionEvidence("Wrapped up.\n[goal:evidence] ran npm test, 83 pass\n[goal:complete]"),

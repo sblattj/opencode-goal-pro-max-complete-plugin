@@ -593,7 +593,7 @@ Do not paste `state.json`, its ledger, or verbose logs into a public issue witho
 ## Development
 
 ```sh
-bun run test                 # 800 unit tests
+bun run test                 # 801 unit tests
 bun run test:coverage        # tests with coverage
 bun run type:check           # compile installed-package consumers (NodeNext + Bundler)
 bun run test:mutation        # 147 critical mutants must all be killed

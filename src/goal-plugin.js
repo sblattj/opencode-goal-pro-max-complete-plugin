@@ -1349,12 +1349,19 @@ function formatHistory(history = []) {
     .join("\n")
 }
 
+// The marker checks read only the last line, so a long run of blank lines in
+// the model's text cannot make them slow.
+function lastLine(text) {
+  const trimmed = text.trimEnd()
+  return trimmed.slice(trimmed.lastIndexOf("\n") + 1).trim()
+}
+
 function goalIsComplete(text) {
-  return /(^|\n)\s*(?:\[goal:complete\]|goal:complete)\s*$/i.test(text.trimEnd())
+  return /^(?:\[goal:complete\]|goal:complete)$/i.test(lastLine(text))
 }
 
 function goalIsBlocked(text) {
-  return /(^|\n)\s*(?:\[goal:blocked\]|goal:blocked)\s*$/i.test(text.trimEnd())
+  return /^(?:\[goal:blocked\]|goal:blocked)$/i.test(lastLine(text))
 }
 
 function stopReason(goal) {
@@ -3400,7 +3407,7 @@ function extractCompletionEvidence(text) {
   const previous = markerIndex - 1
   if (previous < 0) return ""
   const raw = lines[previous].trim()
-  const inlineMatch = raw.match(/^\[?\s*goal:evidence\s*\]?[:\-\s]+(.+)$/i)
+  const inlineMatch = raw.match(/^\[?\s*goal:evidence(?:\s*\])?[:\-\s]+([^:\-\s].*|[:\-])$/i)
   if (inlineMatch) return inlineMatch[1].trim().slice(0, MAX_LEGACY_EVIDENCE_LENGTH)
 
   // Compatibility for the historical two-line form, but keep the evidence

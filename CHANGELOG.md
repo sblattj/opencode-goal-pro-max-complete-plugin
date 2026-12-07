@@ -8,6 +8,7 @@
 - **On OpenCode 2 there is no Todo mirror,** because the host can't show it. The panel lists the plan instead. No `command.goal` config entry is needed, and the plugin's `/goal` replaces OpenCode 2's own.
 - **OpenCode 1 users change nothing.** Same package name, same config, same behaviour.
 - **Added: `bun run smoke:v1-host` and `bun run smoke:v2-host`,** which run goals on a real OpenCode server with a mock model. Checked on 1.19.6, 2.2.5 and 2.4.5.
+- **Fixed: a reply with a very long run of blank space could freeze the marker checks.** What counts as complete, blocked or evidence is unchanged.
 - **Known issue:** on OpenCode 1.19.6 a goal can stall when the model answers with no delay at all ([#9](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/issues/9)). It is the same in v1.5.3.
 
 ## 1.5.3 - 2026-11-08

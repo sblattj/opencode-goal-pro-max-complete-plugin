@@ -22162,11 +22162,16 @@ function formatHistory(history = []) {
   return history.map((entry) => `- [${formatTimestamp(entry.timestamp)}] ${entry.type}: ${entry.detail}`).join(`
 `);
 }
+function lastLine(text2) {
+  const trimmed = text2.trimEnd();
+  return trimmed.slice(trimmed.lastIndexOf(`
+`) + 1).trim();
+}
 function goalIsComplete(text2) {
-  return /(^|\n)\s*(?:\[goal:complete\]|goal:complete)\s*$/i.test(text2.trimEnd());
+  return /^(?:\[goal:complete\]|goal:complete)$/i.test(lastLine(text2));
 }
 function goalIsBlocked(text2) {
-  return /(^|\n)\s*(?:\[goal:blocked\]|goal:blocked)\s*$/i.test(text2.trimEnd());
+  return /^(?:\[goal:blocked\]|goal:blocked)$/i.test(lastLine(text2));
 }
 function stopReason(goal) {
   if (!isUnlimitedTurnBudget(goal.options.maxTurns) && goal.turnCount >= goal.options.maxTurns) {
@@ -23632,7 +23637,7 @@ function extractCompletionEvidence(text2) {
   if (previous < 0)
     return "";
   const raw = lines[previous].trim();
-  const inlineMatch = raw.match(/^\[?\s*goal:evidence\s*\]?[:\-\s]+(.+)$/i);
+  const inlineMatch = raw.match(/^\[?\s*goal:evidence(?:\s*\])?[:\-\s]+([^:\-\s].*|[:\-])$/i);
   if (inlineMatch)
     return inlineMatch[1].trim().slice(0, MAX_LEGACY_EVIDENCE_LENGTH);
   if (previous > 0 && /^\[?\s*goal:evidence\s*\]?:?$/i.test(lines[previous - 1].trim())) {
