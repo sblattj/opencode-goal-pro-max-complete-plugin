@@ -1379,3 +1379,51 @@ test("a done action with a passing verdict but no ledger is an exception on the 
   lying.plan.actions[0].verified = true
   assert.equal(goalPanelModel(lying).actions.find((action) => action.id === "a1").verified, false)
 })
+
+// OpenCode 2 hands the TUI module a plugin context instead of a TuiPluginApi.
+function fakeV2Context(sessions) {
+  const claims = []
+  const color = (base) => ({ base })
+  const context = {
+    theme: {
+      text: { base: "text", muted: "muted", feedback: { error: color("error"), warning: color("warning"), success: color("success") } },
+    },
+    data: {
+      session: { get: (id) => sessions.get(id) },
+    },
+    ui: {
+      slot(claim) {
+        claims.push(claim)
+        return () => claims.splice(claims.indexOf(claim), 1)
+      },
+    },
+  }
+  return { claims, context }
+}
+
+test("OpenCode 2's setup() adds the panel to the sidebar and returns what removes it", () => {
+  const runtime = fakeRuntime()
+  const { setup } = createGoalSidebar(runtime)
+  const sessions = new Map([["ses_goal", { id: "ses_goal", metadata: { goal: payload() } }]])
+  const { claims, context } = fakeV2Context(sessions)
+  const remove = setup(context)
+  assert.deepEqual(claims.map((claim) => claim.append), ["sidebar.content"])
+
+  const input = { sessionID: "ses_goal" }
+  const node = claims[0].render(input)
+  assert.deepEqual(renderLines(runtime, node), [
+    { fg: "text", text: GOAL_PANEL_TITLE },
+    { fg: "text", text: "▶ ship the sidebar panel" },
+    { fg: "muted", text: "3/10 turns · 2m/30m · 45k/200k tokens" },
+  ])
+
+  // The same node follows the live record, the theme and the shown session.
+  sessions.set("ses_goal", { id: "ses_goal", metadata: { goal: payload({ state: "blocked" }) } })
+  context.theme = { text: { ...context.theme.text, feedback: { ...context.theme.text.feedback, error: { base: "other-error" } } } }
+  assert.deepEqual(renderLines(runtime, node)[1], { fg: "other-error", text: "⛔ ship the sidebar panel" })
+  input.sessionID = "ses_other"
+  assert.deepEqual(renderLines(runtime, node), [])
+
+  remove()
+  assert.equal(claims.length, 0)
+})

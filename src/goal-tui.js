@@ -20,9 +20,9 @@ import { createMemo, For, Show } from "solid-js"
 import { jsx } from "@opentui/solid/jsx-runtime"
 import { createGoalSidebar } from "./goal-sidebar-view.js"
 
-const { tui } = createGoalSidebar({ createMemo, For, Show, jsx })
+const { tui, setup } = createGoalSidebar({ createMemo, For, Show, jsx })
 
-export { tui }
+export { tui, setup }
 // Re-exported so the panel's pure model is usable (and typed) without a
 // terminal — the same functions the unit tests drive directly from source.
 export {
@@ -33,7 +33,9 @@ export {
   GOAL_PANEL_TITLE,
 } from "./goal-sidebar-view.js"
 
+// OpenCode 1 calls `tui(api)`, OpenCode 2 calls `setup(context)`.
 export default {
   id: "opencode-goal-plugin",
   tui,
+  setup,
 }

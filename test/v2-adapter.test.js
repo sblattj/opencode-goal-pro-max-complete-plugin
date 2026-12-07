@@ -220,6 +220,18 @@ test("session client bridges v1 SDK method names onto live v2 routes", async () 
   }
 })
 
+test("an untitled v2 session reads as v1's placeholder title", async () => {
+  const titleOf = async (info) => {
+    const { session } = createV2ServiceClient({ session: { get: async () => info } })
+    return (await session.get({ path: { id: "ses_1" } })).data.title
+  }
+  const time = { created: Date.UTC(2026, 0, 2, 3, 4, 5, 6) }
+  assert.equal(await titleOf({ id: "ses_1", time }), "New session - 2026-01-02T03:04:05.006Z")
+  assert.equal(await titleOf({ id: "ses_1", parentID: "ses_0", time }), "Child session - 2026-01-02T03:04:05.006Z")
+  assert.equal(await titleOf({ id: "ses_1", title: "my own title", time }), "my own title")
+  assert.equal(await titleOf({ id: "ses_1" }), undefined)
+})
+
 test("session client sends Basic auth credentials for opencode", async () => {
   const expected = `Basic ${Buffer.from("opencode:pw").toString("base64")}`
   const fetchMock = mockFetchRouter([{ method: "GET", path: "/api/session/ses_A", body: { data: { id: "ses_A" } } }])
@@ -948,6 +960,17 @@ test("setup degrades quietly when ctx surfaces are missing", async () => {
 // ---------------------------------------------------------------------------
 // setup(ctx) against the REAL plugin factory (registration smoke, no host I/O)
 // ---------------------------------------------------------------------------
+
+test("the todo mirror is off on v2, whatever the options say", async () => {
+  for (const options of [undefined, { mirrorTodos: "plan", maxTurns: 7 }]) {
+    const fake = fakeV1Factory()
+    const { ctx } = createFakeContext()
+    ctx.options = options
+    const dispose = await createV2Setup({ GoalPlugin: fake.GoalPlugin })(ctx)
+    assert.deepEqual(fake.calls.factory[0].options, { ...options, mirrorTodos: "off" })
+    await dispose()
+  }
+})
 
 test("real GoalPlugin loads under a fake v2 context and registers its tools", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-v2-adapter-"))

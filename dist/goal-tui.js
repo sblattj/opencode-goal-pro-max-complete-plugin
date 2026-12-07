@@ -246,6 +246,33 @@ function actionLine(action) {
   const verdict = action.verdict ? ` [${action.verdict}]` : "";
   return `${action.mark} ${action.title}${verdict}${actionNeedsEvidenceSuffix(action)}`;
 }
+function panelApiFromV2(context) {
+  const colors = {
+    get text() {
+      return context.theme.text.base;
+    },
+    get textMuted() {
+      return context.theme.text.muted;
+    },
+    get error() {
+      return context.theme.text.feedback.error.base;
+    },
+    get warning() {
+      return context.theme.text.feedback.warning.base;
+    },
+    get success() {
+      return context.theme.text.feedback.success.base;
+    }
+  };
+  return {
+    theme: { current: colors },
+    state: {
+      session: {
+        get: (sessionID) => context.data.session.get(sessionID)
+      }
+    }
+  };
+}
 function createGoalSidebar(runtime) {
   const { createMemo, Show, For, jsx } = runtime;
   function readGoalPayload(api, sessionID) {
@@ -364,17 +391,31 @@ function createGoalSidebar(runtime) {
     });
     await logRegistration(api);
   };
-  return { GoalPanel, tui };
+  const setup = (context) => {
+    const api = panelApiFromV2(context);
+    return context.ui.slot({
+      append: "sidebar.content",
+      render: (props) => jsx(GoalPanel, {
+        api,
+        get session_id() {
+          return props.sessionID;
+        }
+      })
+    });
+  };
+  return { GoalPanel, tui, setup };
 }
 
 // src/goal-tui.js
-var { tui } = createGoalSidebar({ createMemo, For, Show, jsx });
+var { tui, setup } = createGoalSidebar({ createMemo, For, Show, jsx });
 var goal_tui_default = {
   id: "opencode-goal-plugin",
-  tui
+  tui,
+  setup
 };
 export {
   tui,
+  setup,
   goalPanelModel,
   formatPanelTokens,
   goal_tui_default as default,

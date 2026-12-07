@@ -379,6 +379,39 @@ function actionLine(action) {
 }
 
 /**
+ * The parts of the v1 `TuiPluginApi` that `GoalPanel` reads, on top of a v2
+ * plugin context. Everything is read on access, never copied, so the panel
+ * follows the host's live session record and theme.
+ */
+function panelApiFromV2(context) {
+  const colors = {
+    get text() {
+      return context.theme.text.base
+    },
+    get textMuted() {
+      return context.theme.text.muted
+    },
+    get error() {
+      return context.theme.text.feedback.error.base
+    },
+    get warning() {
+      return context.theme.text.feedback.warning.base
+    },
+    get success() {
+      return context.theme.text.feedback.success.base
+    },
+  }
+  return {
+    theme: { current: colors },
+    state: {
+      session: {
+        get: (sessionID) => context.data.session.get(sessionID),
+      },
+    },
+  }
+}
+
+/**
  * Build the panel and the `tui()` entrypoint from the host-provided runtime.
  * `runtime` is `{ createMemo, Show, For, jsx }` — `solid-js` and
  * `@opentui/solid/jsx-runtime` in production, fakes in the unit tests.
@@ -553,5 +586,24 @@ export function createGoalSidebar(runtime) {
     await logRegistration(api)
   }
 
-  return { GoalPanel, tui }
+  /**
+   * The same panel on OpenCode 2, whose loader wants `{ id, setup(context) }`.
+   * Plugins are appended after the host's own sidebar sections, so the panel
+   * sits below the Todo section there too.
+   */
+  const setup = (context) => {
+    const api = panelApiFromV2(context)
+    return context.ui.slot({
+      append: "sidebar.content",
+      render: (props) =>
+        jsx(GoalPanel, {
+          api,
+          get session_id() {
+            return props.sessionID
+          },
+        }),
+    })
+  }
+
+  return { GoalPanel, tui, setup }
 }

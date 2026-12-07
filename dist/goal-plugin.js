@@ -20863,7 +20863,13 @@ function createV2ServiceClient(ctx = {}, options = {}) {
     };
   };
   const session = {
-    get: async (input2) => ({ data: await getSession(requireSessionID("get", input2)) }),
+    get: async (input2) => {
+      const info = await getSession(requireSessionID("get", input2));
+      const created = new Date(info?.time?.created ?? NaN);
+      if (!info || info.title || Number.isNaN(created.getTime()))
+        return { data: info };
+      return { data: { ...info, title: `${info.parentID ? "Child" : "New"} session - ${created.toISOString()}` } };
+    },
     messages: async (input2) => {
       const messages = await listMessages(requireSessionID("messages", input2));
       const limit = Number((queryFrom(input2) ?? bodyFrom(input2)).limit);
@@ -21012,7 +21018,7 @@ function createV2Setup({ GoalPlugin, commandName = "goal", commandTextBridge = t
       assertAgentUsable
     });
     const sessionDirectories = new Map;
-    const hooks = await GoalPlugin({ client, directory }, pluginOptions);
+    const hooks = await GoalPlugin({ client, directory }, { ...pluginOptions, mirrorTodos: "off" });
     const pending = [];
     if (hooks?.tool && typeof ctx?.tool?.transform === "function") {
       const definitions = hooks.tool;

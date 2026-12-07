@@ -177,13 +177,21 @@ export interface GoalSidebarRuntime {
 /** `TuiPlugin`: called by OpenCode's TUI plugin runtime with its plugin API. */
 export type GoalTuiPlugin = (api: any, options?: unknown, meta?: unknown) => Promise<void>
 
-/** Build the panel component and the `tui()` entrypoint from a host runtime. */
+/**
+ * OpenCode 2's TUI entrypoint: called with its plugin context, returns the
+ * function that removes the panel.
+ */
+export type GoalTuiSetup = (context: any) => () => void
+
+/** Build the panel component and both TUI entrypoints from a host runtime. */
 export function createGoalSidebar(runtime: GoalSidebarRuntime): {
   GoalPanel: (props: { api: unknown; session_id: string }) => unknown
   tui: GoalTuiPlugin
+  setup: GoalTuiSetup
 }
 
 export const tui: GoalTuiPlugin
+export const setup: GoalTuiSetup
 
 /**
  * Default export consumed by OpenCode's TUI plugin loader. A plugin module may
@@ -192,7 +200,10 @@ export const tui: GoalTuiPlugin
  */
 declare const goalTuiPlugin: {
   id: "opencode-goal-plugin"
+  /** OpenCode 1. */
   tui: GoalTuiPlugin
+  /** OpenCode 2. */
+  setup: GoalTuiSetup
 }
 
 export default goalTuiPlugin

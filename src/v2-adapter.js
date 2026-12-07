@@ -332,7 +332,14 @@ export function createV2ServiceClient(ctx = {}, options = {}) {
   }
 
   const session = {
-    get: async (input) => ({ data: await getSession(requireSessionID("get", input)) }),
+    // A new v2 session has no title where v1 has a placeholder. v2 still reads
+    // that placeholder as "untitled", so `/goal clear` can put it back.
+    get: async (input) => {
+      const info = await getSession(requireSessionID("get", input))
+      const created = new Date(info?.time?.created ?? NaN)
+      if (!info || info.title || Number.isNaN(created.getTime())) return { data: info }
+      return { data: { ...info, title: `${info.parentID ? "Child" : "New"} session - ${created.toISOString()}` } }
+    },
     messages: async (input) => {
       const messages = await listMessages(requireSessionID("messages", input))
       const limit = Number((queryFrom(input) ?? bodyFrom(input)).limit)
@@ -522,7 +529,10 @@ export function createV2Setup({ GoalPlugin, commandName = "goal", commandTextBri
       assertAgentUsable,
     })
     const sessionDirectories = new Map()
-    const hooks = await GoalPlugin({ client, directory }, pluginOptions)
+    // The todo mirror cannot work on 2.x. `todowrite` is off by default there, and
+    // with it on, the Todo section draws the input the model sent, not the rows a
+    // hook put in its place: the mirror's `todowrite({todos: []})` would blank it.
+    const hooks = await GoalPlugin({ client, directory }, { ...pluginOptions, mirrorTodos: "off" })
     const pending = []
 
     // --- tools (+ best-effort tool.definition bridge) ---

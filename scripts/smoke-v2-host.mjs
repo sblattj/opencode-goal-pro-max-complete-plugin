@@ -98,7 +98,7 @@ async function startMock() {
   }
 }
 
-async function startHost(mock, { pluginOptions, configCommand = false } = {}) {
+async function startHost(mock, { pluginOptions, configCommand = false, todo = false } = {}) {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "goal-v2-smoke-")))
   const iso = await makeIsolatedTree(path.join(root, "tree"))
   await installPlugin({ repoRoot, iso })
@@ -106,10 +106,9 @@ async function startHost(mock, { pluginOptions, configCommand = false } = {}) {
     baseURL: mock.baseURL,
     pluginOptions: { continueDelayMs: 100, ...pluginOptions },
   })
-  if (!configCommand) {
-    delete config.command
-    await writeFile(iso.configFile, JSON.stringify(config, null, 2))
-  }
+  if (!configCommand) delete config.command
+  if (todo) config.experimental = { ...config.experimental, todo: true }
+  await writeFile(iso.configFile, JSON.stringify(config, null, 2))
   const port = await freePort()
   const child = spawn("opencode", ["serve", "--port", String(port), "--hostname", "127.0.0.1", "--print-logs"], {
     cwd: iso.cwd,
@@ -233,6 +232,8 @@ const scenarios = {
     assert(result, "expected a tool result in the second model call")
     assert(!/No tool named|"error"/.test(JSON.stringify(result.content)), "the goal tool failed", result.content)
     assert(goal.plan.actions.length === 1, "expected the plan the tool set", goal.plan)
+    // 2.x has no todowrite tool by default, so nothing may send the model to it.
+    assert(!JSON.stringify(mock.turns("CHARLIE").map((item) => item.body)).includes("todowrite"), "the model was told about a todo tool it does not have")
     return `tool turn counted once (turn ${goal.turnCount}), result: ${JSON.stringify(result.content).slice(0, 100)}`
   },
   async compaction({ host, mock }) {
@@ -335,6 +336,28 @@ const scenarios = {
       await host.stop()
     }
   },
+  async todoTool({ startHost: start, mock }) {
+    const host = await start({ todo: true, pluginOptions: { mirrorTodos: "plan" } })
+    try {
+      const todos = [{ content: "my own item", status: "pending", priority: "high" }]
+      mock.route("LIMA", ({ kind, turn }) => {
+        if (kind !== "turn") return undefined
+        if (turn === 1) return toolCallTurn("call_plan", "goal_plan_set", { actions: [{ id: "A1", title: "look" }] })
+        if (turn === 2) return toolCallTurn("call_todo", "todowrite", { todos })
+        return turn === 3 ? textTurn("Planned, more to do.") : textTurn(DONE)
+      })
+      const id = await host.newSession()
+      await host.api("POST", `/session/${id}/prompt`, { text: "/goal LIMA" })
+      await host.waitForGoal("LIMA", (item) => item.turnCount >= 1)
+      const context = await host.api("GET", `/session/${id}/context`)
+      const call = context.flatMap((message) => message.content ?? []).find((part) => part.type === "tool" && part.name === "todowrite")
+      const saved = call?.state?.metadata?.todos ?? []
+      assert(call?.state?.status === "completed" && saved.length === 1 && saved[0].content === "my own item", "expected the model's own todo list, untouched", call)
+      return "with the host's todo tool on, the model's own list is left alone"
+    } finally {
+      await host.stop()
+    }
+  },
   async audit({ startHost: start, mock }) {
     const host = await start({ pluginOptions: { completionAudit: true } })
     try {
@@ -370,7 +393,7 @@ try {
   for (const [name, run] of Object.entries(scenarios)) {
     if (only.length && !only.includes(name)) continue
     try {
-      const ownHost = name === "configCommand" || name === "audit"
+      const ownHost = ["configCommand", "todoTool", "audit"].includes(name)
       if (!ownHost && !shared) hosts.push((shared = await start()))
       console.log(`ok   ${name}: ${await run({ host: shared, startHost: start, mock })}`)
     } catch (error) {

@@ -1,6 +1,6 @@
 ---
 name: using-the-goal-plugin
-description: "Use when a goal is running or requested: the prompt carries a <goal_continuation> or <goal_plan> block, the sidebar shows a Goal panel, the turn says 'Start working toward this goal now', the user types /goal, pastes a handoff, asks for unattended multi-step work or to 'keep going until done', asks how a goal is doing, or asks why the native Todo list rewrote itself or why the Goal panel reads 'todo list stale' or 'mirror drift'. Covers setting and decomposing goals, the goal_* tools, CEV evidence, the [goal:evidence]/[goal:complete]/[goal:blocked] markers, budgets, the todo mirror (the Todo section is the plan, and one todowrite({todos: []}) redraws it), and the sidebar."
+description: "Use when a goal is running or requested: the prompt carries a <goal_continuation> or <goal_plan> block, the sidebar shows a Goal panel, the turn says 'Start working toward this goal now', the user types /goal, pastes a handoff, asks for unattended multi-step work or to 'keep going until done', asks how a goal is doing, or asks why the native Todo list rewrote itself or why the Goal panel reads 'todo list stale' or 'mirror drift'. Covers setting and decomposing goals, the goal_* tools, CEV evidence, the [goal:evidence]/[goal:complete]/[goal:blocked] markers, budgets, the todo mirror on OpenCode 1 (the Todo section is the plan), and the sidebar."
 ---
 
 # Using the goal plugin
@@ -119,7 +119,9 @@ goal_plan_set(actions: [
 
 Re-plan when the world proves the plan wrong; `goal_plan_get` re-reads the current ledger.
 
-The sidebar's built-in Todo section is this plan, not a second list. On every `todowrite` the plugin
+On OpenCode 2 there is no todo mirror: the Goal panel shows the plan itself, any todo list is your own,
+and the rest of this paragraph does not apply. On OpenCode 1,
+the sidebar's built-in Todo section is this plan, not a second list. On every `todowrite` the plugin
 redraws it from the plan and keeps any rows of your own below the plan rows, so: track goal work as
 plan actions, not as todo items, and call `todowrite({todos: []})` WHEN A TURN'S PROMPT ASKS YOU TO -
 that call is a refresh only while the goal block is in your context. `a2` in the Todo row and `a2` in
@@ -299,7 +301,8 @@ actions that still need attention, with status mark and verdict, and notes for b
 success criteria and constraints. Three stats instead of four means the context window is unknown, not that the panel broke. An action shown as done WITHOUT a passing verdict is not
 verified - the usual reason a goal looks finished but will not complete.
 
-The Goal panel no longer repeats the plan: it prints the progress line plus only the actions that need
+On OpenCode 2 the Goal panel lists the open plan actions itself. On OpenCode 1 it does not repeat the
+plan: it prints the progress line plus only the actions that need
 attention (done-without-evidence, blocked, in progress). A fully verified plan prints one line. If the
 progress line says `todo list stale` or `mirror drift`, the Todo section above is showing an older copy
 or a different list - one `todowrite({todos: []})` fixes either. A pending row of your own keeps the Todo section on screen after
