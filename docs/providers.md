@@ -30,7 +30,7 @@ in-place command-parts change. They drove the plugin through `/goal status`,
 confirm state mutations (limit parsing, turn/stop accounting, evidence-gated
 completion detection) independent of what was rendered in the terminal. They
 are evidence records, not support claims, and are kept as written: OpenCode 2
-was only run with a mock model, so it has no rows here, and what a 2.x host does and does not provide is
+was run with a mock model and one real-model goal, not this matrix, so it has no rows here, and what a 2.x host does and does not provide is
 documented in [compatibility.md](compatibility.md#opencode-2). Rows added for a
 2.x host should name the OpenCode version they were measured on, exactly like
 the rows below.

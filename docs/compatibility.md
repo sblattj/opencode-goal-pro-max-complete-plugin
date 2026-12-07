@@ -264,7 +264,11 @@ directories on one server, an old `command.goal` entry, a model writing its own
 todos, and the completion audit. It passes on 2.2.5 and 2.4.5. The sidebar panel
 was checked by hand in the real TUI on both.
 
-Not checked: a real model on 2.x, other 2.x builds, and the adapter's HTTP
+One goal was run with a real model (Claude Haiku 5.5 through OpenRouter) on 2.4.5:
+fix two functions until their tests pass. The plugin continued it once, and it
+completed with evidence.
+
+Not checked: other models on 2.x, other 2.x builds, and the adapter's HTTP
 fallback for audits, compaction and interrupts. The plugin uses the host's
 in-process methods first. The fallback was run live only for reading a session,
 writing the title and sending prompts.
