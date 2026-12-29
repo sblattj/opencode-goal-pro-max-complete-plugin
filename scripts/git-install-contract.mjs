@@ -62,8 +62,12 @@ assert.equal(
 // The bundles must be committed AND current, because nothing rebuilds them at
 // install time any more.
 const targets = [
-  { file: "dist/goal-plugin.js", source: "src/goal-plugin.js", flags: ["--target", "node"] },
-  { file: "dist/goal-tui.js", source: "src/goal-tui.js", flags: ["--target", "node", "--packages", "external"] },
+  { file: "dist/goal-plugin.js", source: "src/goal-plugin.js", build: (out) => ["scripts/bundle-server.mjs", out] },
+  {
+    file: "dist/goal-tui.js",
+    source: "src/goal-tui.js",
+    build: (out) => ["build", join(root, "src/goal-tui.js"), "--outfile", out, "--target", "node", "--packages", "external"],
+  },
 ]
 
 assert.ok(manifest.files?.includes("dist"), "the committed bundles must be packed")
@@ -90,7 +94,7 @@ function sha(buffer) {
 try {
   for (const target of targets) {
     const rebuilt = join(scratch, target.file.replace("dist/", ""))
-    execFileSync("bun", ["build", join(root, target.source), "--outfile", rebuilt, ...target.flags], {
+    execFileSync("bun", target.build(rebuilt), {
       cwd: root,
       stdio: "pipe",
     })

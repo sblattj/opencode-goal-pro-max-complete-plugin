@@ -60,7 +60,7 @@ The full 14-rung ladder, the review process behind the 0.11.0 defaults, the one-
 - [docs/verification.md](docs/verification.md): the verification ladder, the process behind 0.11.0, and its limits.
 - [docs/compatibility.md](docs/compatibility.md) and [docs/providers.md](docs/providers.md): supported surface, host versions, OpenCode 2 status, tested models.
 - [docs/releasing.md](docs/releasing.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md): cutting a release, contributing, reporting a vulnerability.
-- [CHANGELOG.md](CHANGELOG.md) is the authoritative record of what changed and why. Read it before trusting anything here.
+- [CHANGELOG.md](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/blob/main/CHANGELOG.md) is the authoritative record of what changed and why. Read it before trusting anything here.
 
 ## Lineage and license
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.1 - 2026-12-28
+
+A smaller install. No change in behaviour.
+
+- **Nothing else is installed with the package.** `zod` moved to `devDependencies`; `dist/goal-plugin.js` already carried its own copy and never used the installed one.
+- **A smaller server bundle.** It keeps zod's English error messages and leaves out the other languages, which the plugin never used.
+- **The package no longer ships `src/`, `demo/` or `CHANGELOG.md`.** They stay in the repository. If you load `src/goal-plugin.js` from an installed copy by file path, point at `dist/goal-plugin.js` instead.
+
 ## 1.6.0 - 2026-12-06
 
 - **Fixed: goals run on OpenCode 2 ([#8](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/issues/8)).** On OpenCode 2.2.5 and 2.4.5 a goal was set and then nothing happened: no turn was counted, it never continued and never completed. Goals now continue, pause, survive compaction, interrupts and provider errors, and complete with evidence, audit included.

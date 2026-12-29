@@ -92,8 +92,9 @@ jobs:
         run: bun run benchmark:behavior
       - name: Run source package smoke test
         run: bun run smoke
-      - name: Audit production dependencies
-        run: bun audit --prod --audit-level=high
+      # Every dependency, not --prod: zod is a devDependency that ships inside dist/.
+      - name: Audit dependencies
+        run: bun audit --audit-level=high
 
   filesystem-compatibility:
     name: Filesystem (${{ matrix.os }})

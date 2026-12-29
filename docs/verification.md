@@ -20,8 +20,8 @@ Every row was run against this tree on 2026-09-08 (Node v24.15.0, npm 11.12.1, b
 | Packed-manifest contract | `bun run smoke:packed-manifest` | OpenCode's own `packageTargets`/`readV1Plugin` discovery rules, re-implemented against the tarball, find both halves from `exports`, and the `./tui` entry really registers a `sidebar_content` view | **passed**; `server -> ./dist/goal-plugin.js`, `tui -> ./dist/goal-tui.js` |
 | Git-install contract | `bun run smoke:git-install` | None of the six manifest script names that make pacote's `GitFetcher` spawn a missing `npmBin` has reappeared, and the committed `dist/` byte-matches a fresh bundle | **passed**; `dist/goal-plugin.js` and `dist/goal-tui.js` match a fresh bun 1.3.14 bundle |
 | Hook-surface verify | `bun run verify` | The installed plugin loads, registers all 11 hooks, answers `/goal status` and `/goal set`, and makes zero model calls | **all 7 checks passed** |
-| Dependency audit | `npm audit --omit=dev --audit-level=high` | No known high-severity vulnerability in the runtime dependency (`zod` only) | **0 vulnerabilities** |
-| Pack check | `bun run pack:check` | The tarball contains what it should and nothing else | **39 files, ≈406 kB packed, 1.7 MB unpacked**, this file and `README.md` both ship inside the tarball, so the exact packed byte count moves whenever either of them does; only the rounded figure is quotable |
+| Dependency audit | `bun audit --audit-level=high` | No known high-severity vulnerability in any dependency, `zod` (bundled into `dist/`) included | **0 vulnerabilities** |
+| Pack check | `bun run pack:check` | The tarball contains what it should and nothing else | **24 files, ≈259 kB packed, 1.1 MB unpacked**, this file and `README.md` both ship inside the tarball, so the exact packed byte count moves whenever either of them does; only the rounded figure is quotable |
 
 ## The process behind 0.11.0
 
@@ -43,14 +43,14 @@ The turn-aggregation fix in 0.11.0 rests on a measurement of **one real OpenCode
 - In **28 of those 33**, the last assistant message was text-only. Under the old single-message check, 28 productive turns out of 33 were charged as "no tool calls" — and a default goal paused after two of them.
 - Over the last **40** turns, **10** ended with a message carrying no text part at all, and **3** ended with a message carrying both a tool part and text. That is why a turn's completion marker is now read from its last *text-bearing* step rather than its last message: a `[goal:complete]` written before one final tool call used to be silently discarded.
 
-This is one session, on one host build, with one model. It is enough to prove the old check was wrong — a single counterexample does that — and not enough to establish a distribution. The raw counts and the reasoning are in [`CHANGELOG.md`](../CHANGELOG.md) under 0.11.0.
+This is one session, on one host build, with one model. It is enough to prove the old check was wrong — a single counterexample does that — and not enough to establish a distribution. The raw counts and the reasoning are in [`CHANGELOG.md`](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/blob/main/CHANGELOG.md) under 0.11.0.
 
 ## What this does not prove
 
 Read this section before running anything unattended.
 
 - **The measurement above is one session.** It refutes the old behaviour; it does not characterise your workload.
-- **A few host builds.** The ladder above runs without a real host. Live-host checks exist for specific builds: 1.17.15, 1.18.25 and 1.18.29 across the older releases, and 1.19.6, 2.2.5 and 2.4.5 with a mock model (`bun run smoke:v1-host` and `bun run smoke:v2-host`; what they cover is in [`compatibility.md`](compatibility.md#opencode-2)). The 1.17.15 provider matrix is in [`providers.md`](providers.md), and the other runs are recorded per release in [`CHANGELOG.md`](../CHANGELOG.md). None of them is the matrix you will actually run.
+- **A few host builds.** The ladder above runs without a real host. Live-host checks exist for specific builds: 1.17.15, 1.18.25 and 1.18.29 across the older releases, and 1.19.6, 2.2.5 and 2.4.5 with a mock model (`bun run smoke:v1-host` and `bun run smoke:v2-host`; what they cover is in [`compatibility.md`](compatibility.md#opencode-2)). The 1.17.15 provider matrix is in [`providers.md`](providers.md), and the other runs are recorded per release in [`CHANGELOG.md`](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/blob/main/CHANGELOG.md). None of them is the matrix you will actually run.
 - **The plugin depends on experimental OpenCode hooks, and the host may not call them.** Real OpenCode 1.17.15 and 1.18.10 never invoke `experimental.chat.system.transform`; it is registered as defence in depth, and every command-control protection is deliberately self-contained so correctness does not depend on it.
 - **Completion quality is model-dependent.** The evidence gate is structural: it checks that a `[goal:complete]` is preceded by a non-empty `[goal:evidence]` line, not that the evidence is true. The independent completion auditor is **optional and off by default**, and when on it performs static inspection with `read`, `glob`, and `grep` only — it cannot execute a command.
 - **`src/goal-tui.js` is not in the coverage report.** The panel's render logic lives in `src/goal-sidebar-view.js` (100% line, 95.29% branch) and is covered; the thin `@opentui/solid` entrypoint is exercised by `smoke:packed-manifest` loading it the way the TUI runtime does, not by the unit suite.

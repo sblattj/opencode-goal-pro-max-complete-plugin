@@ -1,6 +1,6 @@
 # Reference
 
-Everything the plugin does, in detail: install specs, the `/goal` command surface, the agent tools, the budget model, every option, the persisted state, the sidebar, the safety restrictions, and the development scripts. The short version is [`../README.md`](../README.md); the evidence behind the numbers is in [`verification.md`](verification.md); the release history and the reasoning behind each change is in [`../CHANGELOG.md`](../CHANGELOG.md), which is the authoritative record — read it before trusting anything here.
+Everything the plugin does, in detail: install specs, the `/goal` command surface, the agent tools, the budget model, every option, the persisted state, the sidebar, the safety restrictions, and the development scripts. The short version is [`../README.md`](../README.md); the evidence behind the numbers is in [`verification.md`](verification.md); the release history and the reasoning behind each change is in [`CHANGELOG.md`](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/blob/main/CHANGELOG.md), which is the authoritative record — read it before trusting anything here.
 
 ## Install
 
@@ -70,7 +70,7 @@ Two rules for that path:
 - **Name the package directory, never a file inside it.** OpenCode reads `package.json` from the target file's own directory and does not walk upward, so a config naming `…/dist/goal-plugin.js` can never resolve `exports["./tui"]` and loads the server half only.
 - **Keep `:` and `#` out of the path** if you want the panel. The TUI plugin runner splits a module path at the first colon into `namespace:path`, so a copy living under a directory with a colon in its name never reaches the host-module shim that supplies `solid-js`. The server half loads from such a path without complaint, which is what makes the breakage invisible.
 
-The same path goes in `tui.json`. See [`examples/`](../examples/) for both files, and [`demo/`](../demo/) for a runnable end-to-end demo.
+The same path goes in `tui.json`. See [`examples/`](../examples/) for both files, and [`demo/`](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/tree/main/demo) for a runnable end-to-end demo.
 
 ---
 
@@ -561,9 +561,9 @@ Objective-bearing commands preserve file attachments. OpenCode may expand those 
 | Operating systems | Linux and macOS. Filesystem-sensitive lifecycle tests run on both. Windows is not supported |
 | Package entrypoints | Installed-tarball contracts verify all three export paths (`.`, `./server`, `./tui`), the plugin-manifest targets OpenCode reads from `exports`, consumer TypeScript resolution, the enumerated hook surface, and all 13 tools |
 | Provider/backend quirks | Strict-template backends require the goal block to merge into the primary `system` message; covered by regression tests. See [`providers.md`](providers.md) |
-| Runtime dependencies | `zod` only, bundled into `dist/` |
+| Runtime dependencies | None. `zod` is a development dependency, bundled into `dist/` |
 
-Live-host verification is recorded per release rather than claimed in general: **four** provider/model combinations on OpenCode 1.17.15 for the v0.6.6–v0.9.0 lifecycle matrix ([`providers.md`](providers.md)), one live OpenCode **1.18.25** TUI run for the plan-mode hold and the status indicator in 0.9.0, OpenCode **1.18.29** for the sidebar, TUI-config and git-install findings in 0.10.0 and 0.10.1, and OpenCode **1.19.6**, **2.2.5** and **2.4.5** with a mock model for the OpenCode 2 fix and sidebar panel. The v2 adapter in 1.1.0 was probed against OpenCode 2.0.14, but goals did not continue on the 2.x builds tested later (2.2.5 and 2.4.5) until that fix. The 1.18.x runs are recorded in [`CHANGELOG.md`](../CHANGELOG.md), not in [`providers.md`](providers.md), and the 2.x evidence is summarized in [`compatibility.md`](compatibility.md#opencode-2). `/goal status` and auto-continue are graded on **state correctness** — verified directly against persisted state and file effects — not on terminal rendering, because OpenCode custom commands are prompts, not plugin-rendered TUI responses: after `command.execute.before` runs, the host sends its retained command-parts array through a normal model turn. The plugin mutates that array in place so the model receives the deterministic plugin-generated result rather than the raw `/goal` argument, but the model still produces the visible response and may paraphrase it. The 1.17.15 matrix and its session evidence are in [`providers.md`](providers.md); the 1.18.x runs are in the changelog entries for the releases that made them.
+Live-host verification is recorded per release rather than claimed in general: **four** provider/model combinations on OpenCode 1.17.15 for the v0.6.6–v0.9.0 lifecycle matrix ([`providers.md`](providers.md)), one live OpenCode **1.18.25** TUI run for the plan-mode hold and the status indicator in 0.9.0, OpenCode **1.18.29** for the sidebar, TUI-config and git-install findings in 0.10.0 and 0.10.1, and OpenCode **1.19.6**, **2.2.5** and **2.4.5** with a mock model for the OpenCode 2 fix and sidebar panel. The v2 adapter in 1.1.0 was probed against OpenCode 2.0.14, but goals did not continue on the 2.x builds tested later (2.2.5 and 2.4.5) until that fix. The 1.18.x runs are recorded in [`CHANGELOG.md`](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/blob/main/CHANGELOG.md), not in [`providers.md`](providers.md), and the 2.x evidence is summarized in [`compatibility.md`](compatibility.md#opencode-2). `/goal status` and auto-continue are graded on **state correctness** — verified directly against persisted state and file effects — not on terminal rendering, because OpenCode custom commands are prompts, not plugin-rendered TUI responses: after `command.execute.before` runs, the host sends its retained command-parts array through a normal model turn. The plugin mutates that array in place so the model receives the deterministic plugin-generated result rather than the raw `/goal` argument, but the model still produces the visible response and may paraphrase it. The 1.17.15 matrix and its session evidence are in [`providers.md`](providers.md); the 1.18.x runs are in the changelog entries for the releases that made them.
 
 **Re-test against the exact OpenCode build and provider stack you plan to use for unattended work.** Nothing in this repository can do that for you.
 
@@ -593,7 +593,7 @@ Do not paste `state.json`, its ledger, or verbose logs into a public issue witho
 ## Development
 
 ```sh
-bun run test                 # 801 unit tests
+bun run test                 # 805 unit tests
 bun run test:coverage        # tests with coverage
 bun run type:check           # compile installed-package consumers (NodeNext + Bundler)
 bun run test:mutation        # 147 critical mutants must all be killed
@@ -626,7 +626,7 @@ This is a fork of **[willytop8/OpenCode-goal-plugin](https://github.com/willytop
 
 The fork continued at [sblattj/OpenCode-goal-plugin](https://github.com/sblattj/OpenCode-goal-plugin) through **v0.11.0** — nine commits that bundled the runtime, added the sidebar panel, the verified action plan, and long handoffs, made the package installable from a git spec again, and then rebuilt the budget and brake model from scratch. It is renamed here.
 
-[`CHANGELOG.md`](../CHANGELOG.md) is the authoritative record of what was inherited and what was rebuilt, with the reasoning and the measurements behind each change. Read it before trusting anything in this file.
+[`CHANGELOG.md`](https://github.com/sblattj/opencode-goal-pro-max-complete-plugin/blob/main/CHANGELOG.md) is the authoritative record of what was inherited and what was rebuilt, with the reasoning and the measurements behind each change. Read it before trusting anything in this file.
 
 ## License
 

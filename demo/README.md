@@ -26,7 +26,7 @@ agent verifies the suite passes and reports evidence-backed completion.
    You should see 2 failing tests — `add(2, 3)` returns `-1` instead of `5`.
 
 2. Launch OpenCode in this directory. `demo/opencode.json` already points
-   the plugin at the source file (`file:../src/goal-plugin.js`) and
+   the plugin at the built bundle (`file:../dist/goal-plugin.js`) and
    registers the `goal` command, so no install step is needed. That file
    form is deliberate here and is **not** what a real install should use:
    OpenCode reads `package.json` from the target file's own directory, so a

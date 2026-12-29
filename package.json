@@ -1,6 +1,6 @@
 {
   "name": "opencode-goal-pro-max-complete-plugin",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Durable, guarded goal workflows for OpenCode.",
   "type": "module",
   "main": "./dist/goal-plugin.js",
@@ -27,19 +27,16 @@
   },
   "files": [
     "dist",
-    "src",
     "scripts/cli.mjs",
     "scripts/install.mjs",
     "scripts/verify.mjs",
     "skills",
     "install.sh",
     "examples",
-    "demo",
     "docs",
     "index.d.ts",
     "tui.d.ts",
     "README.md",
-    "CHANGELOG.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
     "LICENSE",
@@ -69,10 +66,10 @@
     "installer": "node scripts/cli.mjs",
     "check": "bun scripts/check-syntax.mjs src/goal-plugin.js src/goal-tui.js src/goal-sidebar-view.js src/goal-format.js src/v2-adapter.js src/v2-translate.js && bun run test",
     "bundle": "bun run bundle:server && bun run bundle:tui",
-    "bundle:server": "bun build ./src/goal-plugin.js --outfile ./dist/goal-plugin.js --target node",
+    "bundle:server": "bun scripts/bundle-server.mjs",
     "bundle:tui": "bun build ./src/goal-tui.js --outfile ./dist/goal-tui.js --target node --packages external",
     "pack:check": "npm pack --dry-run",
-    "release:check": "bun run bundle && bun run check && bun run test:installer && bun run test:coverage && bun run type:check && bun run test:mutation && bun run benchmark:behavior && bun run benchmark:todo-mirror && bun run smoke && bun run smoke:packed-host && bun run smoke:packed-tools && bun run smoke:packed-manifest && bun run smoke:git-install && bun run verify && bun audit --prod --audit-level=high && bun run pack:check"
+    "release:check": "bun run bundle && bun run check && bun run test:installer && bun run test:coverage && bun run type:check && bun run test:mutation && bun run benchmark:behavior && bun run benchmark:todo-mirror && bun run smoke && bun run smoke:packed-host && bun run smoke:packed-tools && bun run smoke:packed-manifest && bun run smoke:git-install && bun run verify && bun audit --audit-level=high && bun run pack:check"
   },
   "keywords": [
     "opencode",
@@ -97,9 +94,7 @@
     "name": "Stephen Blatt"
   },
   "devDependencies": {
-    "typescript": "7.0.2"
-  },
-  "dependencies": {
+    "typescript": "7.0.2",
     "zod": "4.6.7"
   }
 }
